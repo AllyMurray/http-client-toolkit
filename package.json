@@ -43,7 +43,7 @@
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
     "@typescript/typescript6": "6.0.2",
-    "commitizen": "4.3.2",
+    "commitizen": "5.1.0",
     "eslint-import-resolver-typescript": "4.4.5",
     "eslint-plugin-import": "2.32.0",
     "husky": "9.1.7",
