@@ -19,6 +19,11 @@ describe('InMemoryRateLimitStore', () => {
     expect(store.getResourceConfig('missing').limit).toBe(3);
     expect(store.getResourceConfig('custom').limit).toBe(10);
   });
+  it('reserves capacity before concurrent callers can reuse it', async () => {
+    store.setResourceConfig('race', { limit: 1, windowMs: 10000 });
+    const acquire = () => store.acquire('race');
+    expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
+  });
   beforeEach(() => {
     store = new InMemoryRateLimitStore({ defaultConfig });
   });

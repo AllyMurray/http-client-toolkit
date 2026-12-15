@@ -48,7 +48,16 @@ export class InMemoryRateLimitStore implements RateLimitStore {
     }
   }
 
+  async acquire(resource: string): Promise<boolean> {
+    if (!this.hasCapacity(resource)) return false;
+    this.recordNow(resource);
+    return true;
+  }
+
   async canProceed(resource: string): Promise<boolean> {
+    return this.hasCapacity(resource);
+  }
+  private hasCapacity(resource: string): boolean {
     const config = this.resourceConfigs.get(resource) || this.defaultConfig;
     const info = this.getOrCreateRateLimitInfo(resource, config);
 
@@ -58,6 +67,9 @@ export class InMemoryRateLimitStore implements RateLimitStore {
   }
 
   async record(resource: string): Promise<void> {
+    return this.recordNow(resource);
+  }
+  private recordNow(resource: string): void {
     const config = this.resourceConfigs.get(resource) || this.defaultConfig;
     const info = this.getOrCreateRateLimitInfo(resource, config);
 

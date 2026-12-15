@@ -19,6 +19,11 @@ describe('SqliteAdaptiveRateLimitStore', () => {
     expect(store.getResourceConfig('missing').limit).toBe(3);
     expect(store.getResourceConfig('custom').limit).toBe(10);
   });
+  it('reserves capacity before concurrent callers can reuse it', async () => {
+    store.setResourceConfig('race', { limit: 1, windowMs: 10000 });
+    const acquire = () => store.acquire('race', 'user');
+    expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
+  });
   beforeEach(() => {
     now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);

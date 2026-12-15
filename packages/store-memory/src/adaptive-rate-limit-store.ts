@@ -39,10 +39,25 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     );
   }
 
+  async acquire(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): Promise<boolean> {
+    if (!this.hasCapacity(resource, priority)) return false;
+    this.recordNow(resource, priority);
+    return true;
+  }
+
   async canProceed(
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<boolean> {
+    return this.hasCapacity(resource, priority);
+  }
+  private hasCapacity(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): boolean {
     const metrics = this.getOrCreateActivityMetrics(resource);
     const capacity = this.calculateCurrentCapacity(resource, metrics);
 
@@ -72,6 +87,12 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<void> {
+    return this.recordNow(resource, priority);
+  }
+  private recordNow(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): void {
     const metrics = this.getOrCreateActivityMetrics(resource);
     const now = Date.now();
 
