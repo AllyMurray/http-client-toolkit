@@ -1,16 +1,8 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, dirname, extname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  detectCacheAdapter,
-  detectDedupeAdapter,
-  detectRateLimitAdapter,
-} from '../adapters/detect.js';
-import {
-  normalizeClient,
-  validateDashboardOptions,
-  type DashboardOptions,
-} from '../config.js';
+import { validateDashboardOptions, type DashboardOptions } from '../config.js';
+import { createContext } from './clients.js';
 import type { ClientContext, MultiClientContext } from './handlers/health.js';
 import { extractParam } from './request-helpers.js';
 
@@ -415,28 +407,7 @@ export function createDashboardHandler(
 ): DashboardFetchHandler {
   const opts = validateDashboardOptions(options);
 
-  const clients = new Map<string, ClientContext>();
-  for (const clientConfig of opts.clients) {
-    const normalized = normalizeClient(clientConfig);
-    clients.set(normalized.name, {
-      name: normalized.name,
-      cache: normalized.cacheStore
-        ? detectCacheAdapter(normalized.cacheStore)
-        : undefined,
-      dedup: normalized.dedupeStore
-        ? detectDedupeAdapter(normalized.dedupeStore)
-        : undefined,
-      rateLimit: normalized.rateLimitStore
-        ? detectRateLimitAdapter(normalized.rateLimitStore)
-        : undefined,
-    });
-  }
-
-  const ctx: MultiClientContext = {
-    clients,
-    pollIntervalMs: opts.pollIntervalMs,
-    readonly: opts.readonly,
-  };
+  const ctx = createContext(opts);
 
   return async (request: Request): Promise<Response> => {
     try {

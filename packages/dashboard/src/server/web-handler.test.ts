@@ -29,6 +29,18 @@ describe('createDashboardHandler', () => {
   let rateLimitStore: InMemoryRateLimitStore;
   let handler: DashboardFetchHandler;
 
+  it('clears only the selected client scope', async () => {
+    await cacheStore.set('test-client:key', 'mine', 60);
+    await cacheStore.set('other:key', 'theirs', 60);
+    const { status } = await fetchJson(
+      handler,
+      '/api/clients/test-client/cache/entries',
+      { method: 'DELETE' },
+    );
+    expect(status).toBe(200);
+    expect(await cacheStore.get('test-client:key')).toBeUndefined();
+    expect(await cacheStore.get('other:key')).toBe('theirs');
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();
