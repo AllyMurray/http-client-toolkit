@@ -126,8 +126,8 @@ check only runs when its configuration changes.
   `@typescript/typescript6` compatibility package supplies the compiler API for
   coverage analysis and installed-consumer checks. Source and test typechecks use
   native `bun check`. Node types follow Node 26.
-- `rimraf` uses the patched glob 14 release through an override. The minimatch
-  override applies only to glob 14 so legacy glob keeps its compatible API.
+- The docs site pins `css-what` to 8.1.0 until SVGO and css-select accept the
+  patched parser in their dependency ranges.
 - The audit wrapper excludes only minimatch **3.1.5** for
   [GHSA-g3hv-75wg-m249](https://github.com/isaacs/minimatch/security/advisories/GHSA-g3hv-75wg-m249):
   that legacy version lacks the affected optimization algorithm. Affected
