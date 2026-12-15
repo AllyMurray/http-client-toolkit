@@ -531,7 +531,7 @@ export class HttpClient implements HttpClientContract {
   } {
     const urlObj = new URL(url);
     const endpoint = `${urlObj.origin}${urlObj.pathname}`;
-    const params: Record<string, unknown> = {};
+    const params: Record<string, unknown> = Object.create(null);
 
     urlObj.searchParams.forEach((value, key) => {
       const existing = params[key];

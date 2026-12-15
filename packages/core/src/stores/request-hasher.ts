@@ -53,7 +53,7 @@ function sortObject(obj: unknown): unknown {
   }
 
   // For objects – sort keys and recurse
-  const sorted: Record<string, unknown> = {};
+  const sorted: Record<string, unknown> = Object.create(null);
   const keys = Object.keys(obj as Record<string, unknown>).sort();
 
   for (const key of keys) {

@@ -713,6 +713,20 @@ describe('HttpClient', () => {
       };
     }
 
+    test('keeps special query names distinct', async () => {
+      let count = 0;
+      const client = new HttpClient({
+        name: 'keys',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(++count, {
+            headers: { 'cache-control': 'max-age=60' },
+          }),
+      });
+      for (const value of ['a', 'b'])
+        await client.get(baseUrl + '?__proto__=' + value);
+      expect(count).toBe(2);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
