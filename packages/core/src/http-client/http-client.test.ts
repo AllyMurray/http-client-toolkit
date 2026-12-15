@@ -1713,7 +1713,6 @@ describe('HttpClient', () => {
       });
 
       let job: Deferred | undefined;
-      let waitForCalls = 0;
       let registerOrJoinCalls = 0;
 
       const dedupeStoreStub = {
@@ -1721,12 +1720,6 @@ describe('HttpClient', () => {
           return 'owner-job';
         },
         async waitFor() {
-          waitForCalls += 1;
-
-          if (waitForCalls <= 2) {
-            return undefined;
-          }
-
           resolveJoinerWaiting();
 
           try {

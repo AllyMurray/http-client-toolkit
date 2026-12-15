@@ -1783,7 +1783,11 @@ export class HttpClient implements HttpClientContract {
       // 2. Deduplication — check for in-progress request
       if (this.stores.dedupe) {
         const dedupeStartedAt = Date.now();
-        const existingResult = await this.stores.dedupe.waitFor(rawHash);
+        const existingResult =
+          !this.stores.dedupe.registerOrJoin &&
+          (await this.stores.dedupe.isInProgress(rawHash))
+            ? await this.stores.dedupe.waitFor(rawHash)
+            : undefined;
         if (existingResult !== undefined) {
           this.emitEvent({
             ...this.eventBase(requestContext),

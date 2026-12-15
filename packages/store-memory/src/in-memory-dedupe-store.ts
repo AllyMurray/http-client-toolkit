@@ -91,7 +91,13 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
   }> {
     // Check if there's already a job for this hash
     const existingJob = this.jobs.get(hash);
-    if (existingJob && !existingJob.error) {
+    if (
+      existingJob &&
+      this.jobTimeoutMs > 0 &&
+      Date.now() - existingJob.createdAt > this.jobTimeoutMs
+    )
+      this.cleanup();
+    else if (existingJob && !existingJob.completed) {
       return {
         jobId: existingJob.jobId,
         isOwner: false,

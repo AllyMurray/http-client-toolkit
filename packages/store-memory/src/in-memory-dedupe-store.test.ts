@@ -730,3 +730,16 @@ it('elects a new owner after failure', async () => {
     jobs.destroy();
   }
 });
+
+it('never joins completed or expired jobs', async () => {
+  const jobs = new InMemoryDedupeStore({ jobTimeoutMs: 1 });
+  try {
+    await jobs.register('key');
+    await jobs.complete('key', 1);
+    expect((await jobs.registerOrJoin('key')).isOwner).toBe(true);
+    await Bun.sleep(5);
+    expect((await jobs.registerOrJoin('key')).isOwner).toBe(true);
+  } finally {
+    jobs.destroy();
+  }
+});
