@@ -13,18 +13,22 @@ export function usePolling<T>(
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
-  const mountedRef = useRef(true);
+  const sequence = useRef(0);
+  const applied = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const request = ++sequence.current;
     try {
       const result = await fetcher();
-      if (mountedRef.current) {
+      if (request > applied.current) {
+        applied.current = request;
         setData(result);
         setError(undefined);
         setLoading(false);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (request > applied.current) {
+        applied.current = request;
         setError(err instanceof Error ? err.message : 'Unknown error');
         setLoading(false);
       }
@@ -32,14 +36,16 @@ export function usePolling<T>(
   }, [fetcher]);
 
   useEffect(() => {
-    mountedRef.current = true;
+    setData(undefined);
+    setError(undefined);
+    setLoading(enabled);
     if (!enabled) return;
 
     fetchData();
     const id = setInterval(fetchData, intervalMs);
 
     return () => {
-      mountedRef.current = false;
+      applied.current = sequence.current;
       clearInterval(id);
     };
   }, [fetchData, intervalMs, enabled]);

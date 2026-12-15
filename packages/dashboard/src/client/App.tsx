@@ -124,6 +124,7 @@ export function App() {
 
   return (
     <Layout
+      key={selectedClient}
       currentView={currentView}
       onNavigate={handleNavigate}
       hasCache={!!stores.cache}
