@@ -8,7 +8,7 @@ Core HTTP client with pluggable caching, deduplication, and rate limiting. Part 
 npm install @http-client-toolkit/core
 ```
 
-Requires Node.js >= 20.
+Requires Node.js >= 22.
 
 You'll also need at least one store backend:
 
@@ -30,10 +30,9 @@ import {
 
 const client = new HttpClient({
   name: 'example-api',
-  cache: new InMemoryCacheStore(),
+  cache: { store: new InMemoryCacheStore(), ttl: 300 },
   dedupe: new InMemoryDedupeStore(),
-  rateLimit: new InMemoryRateLimitStore(),
-  cacheTTL: 300,
+  rateLimit: { store: new InMemoryRateLimitStore() },
 });
 
 const data = await client.get<{ name: string }>(
@@ -45,17 +44,18 @@ Every store is optional. Use only what you need:
 
 ```typescript
 // Cache-only client
-const client = new HttpClient({
+const cachedClient = new HttpClient({
   name: 'cached',
-  cache: new InMemoryCacheStore(),
+  cache: { store: new InMemoryCacheStore(), ttl: 300 },
 });
 
 // Rate-limited client with no caching
-const client = new HttpClient({
+const limitedClient = new HttpClient({
   name: 'rate-limited',
-  rateLimit: new InMemoryRateLimitStore({
+  rateLimit: {
+    store: new InMemoryRateLimitStore(),
     defaultConfig: { limit: 100, windowMs: 60_000 },
-  }),
+  },
 });
 ```
 
@@ -71,43 +71,43 @@ Create a thin wrapper module per third-party API so callers don't configure anyt
 
 **Request options (`client.get`)**
 
-| Property         | Type                     | Default        | Description                                                         |
-| ---------------- | ------------------------ | -------------- | ------------------------------------------------------------------- |
-| `signal`         | `AbortSignal`            | -              | Cancels wait + request when aborted                                 |
-| `priority`       | `'user' \| 'background'` | `'background'` | Used by adaptive rate-limit stores                                  |
-| `headers`        | `Record<string, string>` | -              | Custom request headers (also used for Vary-based cache matching)    |
-| `retry`          | `RetryOptions \| false`  | -              | Per-request retry config; `false` disables retries for this call    |
-| `cacheTTL`       | `number`                 | -              | Per-request cache TTL in seconds (overrides constructor)            |
-| `cacheOverrides` | `CacheOverrideOptions`   | -              | Per-request cache overrides (shallow-merged with constructor-level) |
+| Property          | Type                     | Default        | Description                                                         |
+| ----------------- | ------------------------ | -------------- | ------------------------------------------------------------------- |
+| `signal`          | `AbortSignal`            | -              | Cancels wait + request when aborted                                 |
+| `priority`        | `'user' \| 'background'` | `'background'` | Used by adaptive rate-limit stores                                  |
+| `headers`         | `Record<string, string>` | -              | Custom request headers (also used for Vary-based cache matching)    |
+| `retry`           | `RetryOptions \| false`  | -              | Per-request retry config; `false` disables retries for this call    |
+| `cache.ttl`       | `number`                 | -              | Per-request cache TTL in seconds (overrides constructor)            |
+| `cache.overrides` | `CacheOverrideOptions`   | -              | Per-request cache overrides (shallow-merged with constructor-level) |
 
 **Constructor options:**
 
-| Property              | Type                                       | Default    | Description                                        |
-| --------------------- | ------------------------------------------ | ---------- | -------------------------------------------------- |
-| `name`                | `string`                                   | required   | Name for the client instance                       |
-| `cache`               | `CacheStore`                               | -          | Response caching                                   |
-| `dedupe`              | `DedupeStore`                              | -          | Request deduplication                              |
-| `rateLimit`           | `RateLimitStore \| AdaptiveRateLimitStore` | -          | Rate limiting                                      |
-| `cacheTTL`            | `number`                                   | `3600`     | Cache TTL when response has no headers             |
-| `throwOnRateLimit`    | `boolean`                                  | `true`     | Throw when rate limited vs. wait                   |
-| `maxWaitTime`         | `number`                                   | `60000`    | Max wait time (ms) before throwing                 |
-| `responseTransformer` | `(data: unknown) => unknown`               | -          | Transform raw response data                        |
-| `responseHandler`     | `(data: unknown) => unknown`               | -          | Validate/process transformed data                  |
-| `errorHandler`        | `(error: unknown) => Error`                | -          | Convert errors to domain-specific types            |
-| `cacheOverrides`      | `CacheOverrideOptions`                     | -          | Override cache header behaviors                    |
-| `retry`               | `RetryOptions \| false`                    | -          | Retry config; `false` disables globally            |
-| `rateLimitHeaders`    | `RateLimitHeaderConfig`                    | defaults   | Configure standard/custom header names             |
-| `resourceKeyResolver` | `(url: string) => string`                  | URL origin | Customize how rate-limit resource keys are derived |
-| `observability`       | `HttpClientObservabilityOptions`           | -          | Subscribe to structured lifecycle events           |
+| Property                | Type                                       | Default    | Description                                        |
+| ----------------------- | ------------------------------------------ | ---------- | -------------------------------------------------- |
+| `name`                  | `string`                                   | required   | Name for the client instance                       |
+| `cache.store`           | `CacheStore`                               | -          | Response caching                                   |
+| `dedupe`                | `DedupeStore`                              | -          | Request deduplication                              |
+| `rateLimit.store`       | `RateLimitStore \| AdaptiveRateLimitStore` | -          | Rate limiting                                      |
+| `cache.ttl`             | `number`                                   | `3600`     | Cache TTL when response has no headers             |
+| `rateLimit.throw`       | `boolean`                                  | `true`     | Throw when rate limited vs. wait                   |
+| `rateLimit.maxWaitTime` | `number`                                   | `60000`    | Max wait time (ms) before throwing                 |
+| `responseTransformer`   | `(data: unknown) => unknown`               | -          | Transform raw response data                        |
+| `responseHandler`       | `(data: unknown) => unknown`               | -          | Validate/process transformed data                  |
+| `errorHandler`          | `(error: unknown) => Error`                | -          | Convert errors to domain-specific types            |
+| `cache.overrides`       | `CacheOverrideOptions`                     | -          | Override cache header behaviors                    |
+| `retry`                 | `RetryOptions \| false`                    | -          | Retry config; `false` disables globally            |
+| `rateLimit.headers`     | `HttpClientRateLimitOptions['headers']`    | defaults   | Configure standard/custom header names             |
+| `resourceKeyResolver`   | `(url: string) => string`                  | URL origin | Customize how rate-limit resource keys are derived |
+| `observability`         | `HttpClientObservabilityOptions`           | -          | Subscribe to structured lifecycle events           |
 
 ### Request Flow
 
 1. **Cache** - Return cached response if available
 2. **Dedupe** - If an identical request is already in-flight, wait for its result
-3. **Rate Limit** - Wait or throw if the rate limit is exceeded
+3. **Rate Limit** - Reserve quota or wait or throw when the limit is reached
 4. **Fetch** - Execute the HTTP request
 5. **Transform & Validate** - Apply `responseTransformer` then `responseHandler`
-6. **Store** - Cache the result, record the rate limit hit, and resolve any deduplicated waiters
+6. **Store** - Cache the result and resolve any deduplicated waiters
 
 ### Observability
 
@@ -192,10 +192,12 @@ Map non-standard header names per API:
 ```typescript
 const client = new HttpClient({
   name: 'custom-api',
-  rateLimitHeaders: {
-    retryAfter: ['RetryAfterSeconds'],
-    remaining: ['Remaining-Requests'],
-    reset: ['Window-Reset-Seconds'],
+  rateLimit: {
+    headers: {
+      retryAfter: ['RetryAfterSeconds'],
+      remaining: ['Remaining-Requests'],
+      reset: ['Window-Reset-Seconds'],
+    },
   },
 });
 ```

@@ -10,7 +10,7 @@ npm install @http-client-toolkit/store-dynamodb @aws-sdk/client-dynamodb @aws-sd
 
 The AWS SDK packages are peer dependencies — you likely already have them in a serverless project.
 
-Requires Node.js >= 20.
+Requires Node.js >= 22.
 
 ## Table Setup
 
