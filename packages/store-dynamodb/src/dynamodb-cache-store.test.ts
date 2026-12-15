@@ -41,8 +41,27 @@ describe('DynamoDBCacheStore', () => {
       ],
     ).toEqual([{ PutRequest: { Item } }]);
   });
+  it('also removes sibling mappings after invalidation', async () => {
+    ddbMock
+      .on(QueryCommand)
+      .resolves({ Items: [{ pk: 'TAG#a', sk: 'CACHE#x' }] });
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        { pk: 'TAG#b', sk: 'CACHE#x' },
+        { pk: 'TAG#c', sk: 'CACHE#y' },
+      ],
+    });
+    ddbMock.on(BatchWriteCommand).resolves({});
+    await store.invalidateByTag('a');
+    expect(
+      ddbMock.commandCalls(BatchWriteCommand)[1]?.args[0].input.RequestItems?.[
+        'http-client-toolkit'
+      ],
+    ).toEqual([{ DeleteRequest: { Key: { pk: 'TAG#b', sk: 'CACHE#x' } } }]);
+  });
   beforeEach(() => {
     ddbMock.reset();
+    ddbMock.on(ScanCommand).resolves({});
     store = new DynamoDBCacheStore({
       client: DynamoDBDocumentClient.from(new DynamoDBClient({})),
     });
@@ -127,7 +146,9 @@ describe('DynamoDBCacheStore', () => {
       await store.clear('my-scope');
 
       const scanInput = ddbMock.commandCalls(ScanCommand)[0]!.args[0].input;
-      expect(scanInput.FilterExpression).toBe('begins_with(pk, :cachePrefix)');
+      expect(scanInput.FilterExpression).toContain(
+        'begins_with(sk, :cachePrefix)',
+      );
       expect(scanInput.ExpressionAttributeValues?.[':cachePrefix']).toBe(
         'CACHE#my-scope',
       );

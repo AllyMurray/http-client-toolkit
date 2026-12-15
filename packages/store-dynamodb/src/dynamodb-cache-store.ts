@@ -202,15 +202,12 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     // When clearing all (no scope), also delete TAG# items to prevent
     // stale tag mappings from invalidating future cache entries.
     const filterExpression = scope
-      ? 'begins_with(pk, :cachePrefix)'
+      ? 'begins_with(pk, :cachePrefix) OR (begins_with(pk, :tagPrefix) AND begins_with(sk, :cachePrefix))'
       : 'begins_with(pk, :cachePrefix) OR begins_with(pk, :tagPrefix)';
     const expressionValues: Record<string, string> = {
       ':cachePrefix': cachePrefix,
     };
-    if (!scope) {
-      expressionValues[':tagPrefix'] = 'TAG#';
-    }
-
+    expressionValues[':tagPrefix'] = 'TAG#';
     let lastEvaluatedKey: Record<string, unknown> | undefined;
 
     do {
@@ -332,6 +329,9 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throw error;
     }
 
+    await this.removeRemainingTags(
+      new Set(tagItems.map((item) => String(item['sk']))),
+    );
     return tagItems.length;
   }
 
@@ -344,7 +344,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
 
     // Collect all tag items across all tags
     const allTagItems: Array<Record<string, unknown>> = [];
-    for (const tag of tags) {
+    for (const tag of new Set(tags)) {
       try {
         const items = await queryItemsAllPages(this.docClient, {
           TableName: this.tableName,
@@ -387,6 +387,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throw error;
     }
 
+    await this.removeRemainingTags(uniqueCacheKeys);
     return uniqueCacheKeys.size;
   }
 
@@ -400,6 +401,27 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
 
   destroy(): void {
     this.close();
+  }
+
+  // One paginated pass for all affected hashes, including tags that were
+  // not part of the invalidation query.
+  private async removeRemainingTags(keys: Set<string>): Promise<void> {
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.docClient.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression: 'begins_with(pk, :tagPrefix)',
+          ExpressionAttributeValues: { ':tagPrefix': 'TAG#' },
+          ProjectionExpression: 'pk, sk',
+          ConsistentRead: true,
+          ExclusiveStartKey: cursor,
+        }),
+      );
+      const matches = (page.Items ?? []).filter((item) => keys.has(item['sk']));
+      await batchDeleteWithRetries(this.docClient, this.tableName, matches);
+      cursor = page.LastEvaluatedKey;
+    } while (cursor);
   }
 
   private async deleteTagsForHash(hash: string): Promise<void> {
