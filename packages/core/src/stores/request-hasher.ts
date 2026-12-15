@@ -1,4 +1,5 @@
-import { createHash } from 'crypto';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 /**
  * Creates a consistent hash for API requests to use as cache/dedupe keys
@@ -15,7 +16,7 @@ export function hashRequest(
     params: sortObject(params),
   });
 
-  return createHash('sha256').update(requestString).digest('hex');
+  return bytesToHex(sha256(utf8ToBytes(requestString)));
 }
 
 /**
