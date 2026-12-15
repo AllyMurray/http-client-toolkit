@@ -30,14 +30,14 @@ export function App() {
     const names = Object.keys(health.clients);
     if (names.length === 0) return;
 
-    const { client, view } = parseHash();
-    if (client && names.includes(client)) {
-      setSelectedClient(client);
+    const syncLocation = () => {
+      const { client, view } = parseHash();
+      setSelectedClient(client && names.includes(client) ? client : names[0]);
       setCurrentView(view);
-    } else if (!selectedClient || !names.includes(selectedClient)) {
-      setSelectedClient(names[0]);
-      setCurrentView(view);
-    }
+    };
+    syncLocation();
+    window.addEventListener('hashchange', syncLocation);
+    return () => window.removeEventListener('hashchange', syncLocation);
   }, [health]);
 
   const handleNavigate = (view: string) => {
