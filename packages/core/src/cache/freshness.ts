@@ -177,5 +177,7 @@ export function calculateStoreTTL(
   const sieWindow = metadata.cacheControl.staleIfError ?? 0;
   const staleWindow = Math.max(swrWindow, sieWindow);
 
-  return freshness + staleWindow;
+  // Keep validators for at least a minute after expiry, without extending freshness.
+  const validatorWindow = metadata.etag || metadata.lastModified ? 60 : 0;
+  return freshness + Math.max(staleWindow, validatorWindow);
 }
