@@ -660,13 +660,13 @@ export class HttpClient implements HttpClientContract {
     };
   }
 
-  private applyServerRateLimitHints(
+  private async applyServerRateLimitHints(
     url: string,
     headers: Headers | Record<string, unknown> | undefined,
     statusCode?: number,
     eventContext?: RequestEventContext,
     attempt?: number,
-  ): void {
+  ): Promise<void> {
     if (!headers) {
       return;
     }
@@ -706,7 +706,7 @@ export class HttpClient implements HttpClientContract {
     const cooldownUntilMs = Date.now() + waitMs;
 
     if (this.stores.rateLimit?.setCooldown) {
-      void this.stores.rateLimit.setCooldown(scope, cooldownUntilMs);
+      await this.stores.rateLimit.setCooldown(scope, cooldownUntilMs);
     } else {
       this.serverCooldowns.set(scope, cooldownUntilMs);
     }
@@ -970,7 +970,7 @@ export class HttpClient implements HttpClientContract {
         response = await this.options.responseInterceptor(response, url);
       }
 
-      this.applyServerRateLimitHints(
+      await this.applyServerRateLimitHints(
         url,
         response.headers,
         response.status,
@@ -1353,7 +1353,7 @@ export class HttpClient implements HttpClientContract {
         if (this.options.responseInterceptor) {
           response = await this.options.responseInterceptor(response, url);
         }
-        this.applyServerRateLimitHints(
+        await this.applyServerRateLimitHints(
           url,
           response.headers,
           response.status,

@@ -5901,3 +5901,29 @@ test('registration errors cannot fail another job', async () => {
   await expect(client.get(baseUrl)).rejects.toThrow('registration');
   expect(fail).not.toHaveBeenCalled();
 });
+
+test('observes cooldown write errors', async () => {
+  const client = new HttpClient({
+    name: 'quota',
+    rateLimit: {
+      store: {
+        async setCooldown() {
+          throw new Error('write failed');
+        },
+        async getStatus() {
+          return { remaining: 0, limit: 0, resetTime: new Date() };
+        },
+        async canProceed() {
+          return true;
+        },
+        async record() {},
+        async reset() {},
+        async getWaitTime() {
+          return 0;
+        },
+      },
+    },
+    fetchFn: async () => Response.json(1, { headers: { 'retry-after': '1' } }),
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow('write failed');
+});
