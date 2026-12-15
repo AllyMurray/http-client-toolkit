@@ -21,7 +21,7 @@
     "clean": "turbo run clean && rm -rf node_modules",
     "prepare": "husky",
     "changeset": "changeset",
-    "version-packages": "changeset version",
+    "version-packages": "changeset version && bun install --lockfile-only --ignore-scripts",
     "release": "turbo run build && bun run release:prepare && changeset publish --from-pack-dir .package-tests",
     "test:package:prepare": "rimraf .package-tests && bun run scripts/pack-packages.mjs",
     "test:package": "node build-tests/installed-package.mjs",

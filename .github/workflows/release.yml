@@ -21,8 +21,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      actions: write
-      checks: read
       contents: write
       id-token: write
     env:
@@ -74,56 +72,23 @@ jobs:
             fi
           done
 
-      - name: Check for changesets
-        id: changesets
-        run: |
-          CHANGESET_COUNT=$(node --input-type=module -e "import { readdirSync } from 'node:fs'; console.log(readdirSync('.changeset').filter(name => name.endsWith('.md') && name !== 'README.md').length)")
-          echo "count=$CHANGESET_COUNT"
-          if [ "$CHANGESET_COUNT" -gt 0 ]; then
-            echo "has_changesets=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_changesets=false" >> "$GITHUB_OUTPUT"
-            echo "No changesets found, skipping publish"
-          fi
-
-      - name: Validate recovery ref
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_existing
-        run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::publish_existing is only allowed from main"
-            exit 1
-          fi
-
       - name: Decide release mode
         id: release_mode
+        env:
+          BEFORE: ${{ github.event.before }}
+          PUBLISH_EXISTING: ${{ inputs.publish_existing }}
+          ALLOW_MAJOR_VERSION: ${{ vars.ALLOW_MAJOR_VERSION }}
         run: |
-          HAS_CHANGESETS="${{ steps.changesets.outputs.has_changesets }}"
-          PUBLISH_EXISTING="${{ github.event_name == 'workflow_dispatch' && inputs.publish_existing }}"
-
-          if [ "$HAS_CHANGESETS" = "true" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            echo "should_version=true" >> "$GITHUB_OUTPUT"
-            echo "mode=version-and-publish" >> "$GITHUB_OUTPUT"
-          elif [ "$PUBLISH_EXISTING" = "true" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            echo "should_version=false" >> "$GITHUB_OUTPUT"
-            echo "mode=publish-existing" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            echo "should_version=false" >> "$GITHUB_OUTPUT"
-            echo "mode=skip" >> "$GITHUB_OUTPUT"
-          fi
-
-          echo "Release mode: $(cat "$GITHUB_OUTPUT" | tail -n 1)"
+          mode=$(node scripts/release-mode.mjs)
+          echo "Release mode is $mode"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
       - name: Version packages
-        if: steps.release_mode.outputs.should_version == 'true'
-        run: |
-          bunx changeset version
-          bun install --lockfile-only --ignore-scripts
+        if: steps.release_mode.outputs.mode == 'prepare'
+        run: bun run version-packages
 
-      - name: Validate versioned packages before publishing
-        if: steps.release_mode.outputs.should_publish == 'true'
+      - name: Validate versioned packages
+        if: steps.release_mode.outputs.mode != 'skip'
         run: |
           bun install --frozen-lockfile
           bun run build
@@ -132,21 +97,23 @@ jobs:
           bun run test:package:prepare
           bun run test:package
 
-      - name: Commit release metadata
-        if: steps.release_mode.outputs.should_version == 'true'
+      - name: Prepare release pull request
+        if: steps.release_mode.outputs.mode == 'prepare'
         run: |
           git add -- .changeset bun.lock packages/*/package.json packages/*/CHANGELOG.md
           git commit -m "chore: release packages"
-
-      - name: Run required CI and fast-forward main before publishing
-        if: steps.release_mode.outputs.should_version == 'true'
-        timeout-minutes: 30
-        run: bash scripts/push-release-commit.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
+          branch="release/changesets-$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            git diff --exit-code "origin/$branch" HEAD
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?quick_pull=1"
+          echo "Open the release pull request at $url"
+          echo "[Open the release pull request]($url) and merge it after CI passes to publish to npm." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish packages
-        if: steps.release_mode.outputs.should_publish == 'true'
+        if: startsWith(steps.release_mode.outputs.mode, 'publish')
         run: |
           bun run release:prepare
           bunx changeset publish --from-pack-dir .package-tests
@@ -161,7 +128,7 @@ jobs:
         run: bunx changeset git-tag
 
       - name: Push package tags atomically
-        if: steps.release_mode.outputs.should_publish == 'true'
+        if: startsWith(steps.release_mode.outputs.mode, 'publish')
         run: |
           mapfile -t RELEASE_TAGS < <(git tag --points-at HEAD --list '@http-client-toolkit/*@*')
           if (( ${#RELEASE_TAGS[@]} )); then
@@ -169,7 +136,7 @@ jobs:
           fi
 
       - name: Create GitHub releases
-        if: steps.release_mode.outputs.should_publish == 'true'
+        if: startsWith(steps.release_mode.outputs.mode, 'publish')
         run: |
           for TAG in $(git tag --points-at HEAD --list '@http-client-toolkit/*@*'); do
             if ! gh release view "$TAG" >/dev/null 2>&1; then

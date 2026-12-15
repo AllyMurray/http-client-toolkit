@@ -121,7 +121,7 @@
 
 ### Patch Changes
 
-- Version alignment with core packages (1.0.0 was previously burned on npm from an earlier release)
+- The dashboard was published as 1.0.0 and later removed from npm. Use 1.0.1 for the aligned release.
 
 ## 0.12.1
 
@@ -164,6 +164,8 @@
 
 ## 0.12.0
 
+_This version is unavailable on npm. The next published version is 0.12.1._
+
 ### Minor Changes
 
 - 52fae0d: BREAKING: Add required `name` to `HttpClient` and accept `HttpClient` instances in dashboard config.
@@ -205,7 +207,7 @@
 
 ## 0.11.0
 
-_Failed release — see 0.12.0_
+_This version is unavailable on npm. The next published version is 0.12.1._
 
 ### Minor Changes
 

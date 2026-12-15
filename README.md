@@ -136,17 +136,27 @@ check only runs when its configuration changes.
   other dependencies, and consumer code still fail. SQLite ships its required
   `@types/better-sqlite3` dependency.
 
-Release workflows audit dependencies, refresh the lockfile after versioning,
-then rebuild and check the versioned packages. The release job pushes the version
-commit to a temporary branch and dispatches CI there. Once CI passes, the job
-fast-forwards `main` to that commit before publishing. If `main` advances first,
-the push fails and the next run can version the pending changesets.
+### Releasing packages
 
-Bun packs workspace ranges into verified tarballs. Changesets publishes them
-through npm with provenance, then the workflow pushes package tags and creates
-GitHub releases. If publishing fails after the version commit lands, run
-`release` on `main` with `publish_existing` before merging further changes.
-`bun run test:release` rehearses a coordinated major release without publishing.
+To release from the original PR, add a changeset, run `bun run version-packages`
+and commit the generated package versions, changelogs, lockfile and changeset
+removal alongside the code. The usual five checks cover the complete change.
+Merging the PR starts publication automatically.
+
+To batch changesets, leave them in the feature PRs. When a changeset lands on
+`main`, the release workflow versions the packages,
+refreshes the lockfile and validates the build. It pushes the release commit to
+a separate branch. Use **Open the release pull request** in the latest release
+run summary to create the PR. Merge it after the five checks pass. If more
+changesets land first, use the newest release branch.
+
+The version change on `main` triggers publication. Bun packs workspace ranges
+into verified tarballs. Changesets publishes them through npm with provenance,
+then the workflow pushes package tags and creates GitHub releases.
+If publishing fails after the version commit lands, run `release` on `main`
+with `publish_existing` before merging further changes. This also restores
+missing tags for packages that reached npm. `bun run test:release` rehearses
+a coordinated major release without publishing.
 
 ## License
 
