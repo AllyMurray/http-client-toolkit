@@ -85,9 +85,7 @@ jobs:
 
       - name: Version packages
         if: steps.release_mode.outputs.mode == 'prepare'
-        run: |
-          bunx changeset version
-          bun install --lockfile-only --ignore-scripts
+        run: bun run version-packages
 
       - name: Validate versioned packages
         if: steps.release_mode.outputs.mode != 'skip'

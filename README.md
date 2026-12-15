@@ -138,7 +138,13 @@ check only runs when its configuration changes.
 
 ### Releasing packages
 
-When a changeset lands on `main`, the release workflow versions the packages,
+To release from the original PR, add a changeset, run `bun run version-packages`
+and commit the generated package versions, changelogs, lockfile and changeset
+removal alongside the code. The usual five checks cover the complete change.
+Merging the PR starts publication automatically.
+
+To batch changesets, leave them in the feature PRs. When a changeset lands on
+`main`, the release workflow versions the packages,
 refreshes the lockfile and validates the build. It pushes the release commit to
 a separate branch. Use **Open the release pull request** in the latest release
 run summary to create the PR. Merge it after the five checks pass. If more
