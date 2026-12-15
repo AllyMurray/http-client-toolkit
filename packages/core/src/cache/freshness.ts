@@ -105,7 +105,16 @@ export function getFreshnessStatus(
     return 'no-cache';
   }
 
-  const freshnessLifetime = calculateFreshnessLifetime(metadata);
+  const fallback =
+    metadata.cacheControl.maxAge === undefined &&
+    metadata.expires === undefined &&
+    !metadata.lastModified
+      ? metadata.fallbackTTL
+      : undefined;
+  const freshnessLifetime =
+    fallback === 0
+      ? Infinity
+      : (fallback ?? calculateFreshnessLifetime(metadata));
   const currentAge = calculateCurrentAge(metadata, now);
 
   // Still fresh

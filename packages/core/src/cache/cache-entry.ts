@@ -25,6 +25,8 @@ export interface CacheEntryMetadata {
   varyValues?: Record<string, string | undefined>;
   /** HTTP status code of the original response */
   statusCode: number;
+  /** Freshness for responses without origin-provided lifetime information. */
+  fallbackTTL?: number;
   /**
    * Expires header as epoch ms. Used as freshness fallback
    * when Cache-Control max-age is absent.

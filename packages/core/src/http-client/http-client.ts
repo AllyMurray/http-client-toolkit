@@ -540,12 +540,20 @@ export class HttpClient implements HttpClientContract {
    */
   private async cacheSet(
     hash: string,
-    value: unknown,
+    value: CacheEntry,
     ttl: number,
     tags?: Array<string>,
   ): Promise<void> {
     /* v8 ignore next -- callers always gate on this.stores.cache */
     if (!this.stores.cache) return;
+    const metadata = value.metadata;
+    if (
+      metadata.cacheControl.maxAge === undefined &&
+      metadata.expires === undefined &&
+      !metadata.lastModified
+    ) {
+      metadata.fallbackTTL = ttl;
+    }
     if (tags && tags.length > 0) {
       await this.stores.cache.setWithTags(
         hash,

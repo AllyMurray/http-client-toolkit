@@ -372,3 +372,8 @@ describe('calculateStoreTTL', () => {
     expect(calculateStoreTTL(m, 3600)).toBe(300);
   });
 });
+it('treats an unlimited fallback TTL as fresh', () => {
+  expect(
+    getFreshnessStatus(makeMetadata({ fallbackTTL: 0, ageHeader: 100 })),
+  ).toBe('fresh');
+});

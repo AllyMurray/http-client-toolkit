@@ -774,6 +774,16 @@ describe('HttpClient', () => {
       expect(await client.get(baseUrl)).toBe('b');
       expect(calls).toBe(3);
     });
+    test('serves headerless responses for their configured lifetime', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore(), ttl: 300 },
+        fetchFn: async () => Response.json(++calls),
+      });
+      await client.get(baseUrl);
+      expect(await client.get(baseUrl)).toBe(1);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
