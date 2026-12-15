@@ -116,8 +116,7 @@ so the release workflow publishes the affected packages.
 
 The Renovate GitHub App must have access to this repository. The active `Required CI on main` ruleset
 requires `validate`, `docs`, and every `consumers` matrix check against the current
-base branch. Only `github-actions[bot]` bypasses this rule so the release workflow
-can push its validated version commits. The path-filtered `validate-renovate`
+base branch. Release commits must pass the same checks. The path-filtered `validate-renovate`
 check only runs when its configuration changes.
 
 ### Compatibility exceptions
@@ -138,10 +137,16 @@ check only runs when its configuration changes.
   `@types/better-sqlite3` dependency.
 
 Release workflows audit dependencies, refresh the lockfile after versioning,
-then rebuild and check the versioned packages before publishing. Bun packs
-workspace ranges into verified tarballs; Changesets publishes those artifacts
-through npm, preserving provenance, access, release ordering and tags. `test:release`
-rehearses a coordinated major release in a temporary directory without publishing.
+then rebuild and check the versioned packages. The release job pushes the version
+commit to a temporary branch and dispatches CI there. Once CI passes, the job
+fast-forwards `main` to that commit before publishing. If `main` advances first,
+the push fails and the next run can version the pending changesets.
+
+Bun packs workspace ranges into verified tarballs. Changesets publishes them
+through npm with provenance, then the workflow pushes package tags and creates
+GitHub releases. If publishing fails after the version commit lands, run
+`release` on `main` with `publish_existing` before merging further changes.
+`bun run test:release` rehearses a coordinated major release without publishing.
 
 ## License
 
