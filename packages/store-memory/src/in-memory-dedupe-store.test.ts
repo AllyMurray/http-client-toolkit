@@ -707,3 +707,14 @@ describe('InMemoryDedupeStore', () => {
     });
   });
 });
+
+it('can fail a job without any listeners', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    await jobs.register('alone');
+    await jobs.fail('alone', new Error('failure'));
+    expect(await jobs.waitFor('alone')).toBeUndefined();
+  } finally {
+    jobs.destroy();
+  }
+});
