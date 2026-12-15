@@ -1,5 +1,12 @@
 # @http-client-toolkit/dashboard
 
+## 5.0.3
+
+### Patch Changes
+
+- Updated dependencies [fbac8e4]
+  - @http-client-toolkit/core@5.0.3
+
 ## 5.0.2
 
 ### Patch Changes
