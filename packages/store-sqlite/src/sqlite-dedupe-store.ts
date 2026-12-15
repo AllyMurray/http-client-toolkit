@@ -601,7 +601,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
 
     await this.db
       .delete(dedupeTable)
-      .where(sql`${dedupeTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${dedupeTable.hash}, ${scope}) = 1`);
 
     for (const [hash, settle] of this.jobSettlers) {
       if (hash.startsWith(scope)) {

@@ -169,7 +169,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     const matchingEntries = await this.db
       .select({ hash: cacheTable.hash })
       .from(cacheTable)
-      .where(sql`${cacheTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${cacheTable.hash}, ${scope}) = 1`);
 
     if (matchingEntries.length > 0) {
       const hashes = matchingEntries.map((e) => e.hash);
@@ -180,7 +180,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
 
     await this.db
       .delete(cacheTable)
-      .where(sql`${cacheTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${cacheTable.hash}, ${scope}) = 1`);
   }
 
   async setWithTags(

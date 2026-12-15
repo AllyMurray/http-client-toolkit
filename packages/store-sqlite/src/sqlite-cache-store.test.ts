@@ -15,6 +15,14 @@ describe('SQLiteCacheStore', () => {
     expect(await store.invalidateByTag('tag')).toBe(0);
     expect(await store.get('key')).toBe(2);
   });
+  it('clears only literal, case-sensitive prefixes', async () => {
+    for (const key of ['api_:x', 'api1:x', 'API_:x'])
+      await store.set(key, 1, 60);
+    await store.clear('api_:');
+    expect(await store.get('api_:x')).toBeUndefined();
+    expect(await store.get('api1:x')).toBe(1);
+    expect(await store.get('API_:x')).toBe(1);
+  });
   beforeEach(() => {
     // Clean up any existing test database
     if (fs.existsSync(testDbPath)) {
