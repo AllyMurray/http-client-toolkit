@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'bun:test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -6,15 +6,16 @@ import type { RateLimitConfig } from '@http-client-toolkit/core';
 import Database from 'better-sqlite3';
 import { SqliteAdaptiveRateLimitStore } from './sqlite-adaptive-rate-limit-store.js';
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe('SqliteAdaptiveRateLimitStore', () => {
   let store: SqliteAdaptiveRateLimitStore;
   let testDirPath: string;
   let testDbPath: string;
+  let now: number;
   const defaultConfig: RateLimitConfig = { limit: 200, windowMs: 3600000 }; // 1 hour
 
   beforeEach(() => {
+    now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
     testDirPath = fs.mkdtempSync(
       path.join(os.tmpdir(), 'sqlite-adaptive-rate-limit-'),
     );
@@ -37,6 +38,7 @@ describe('SqliteAdaptiveRateLimitStore', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     if (store) {
       await store.close();
     }
@@ -100,8 +102,8 @@ describe('SqliteAdaptiveRateLimitStore', () => {
         await store.record(resource, 'user');
       }
 
-      // Wait for recalculation
-      await sleep(150);
+      // Advance past the recalculation interval
+      now += 150;
 
       const status = await store.getStatus(resource);
       expect(status.adaptive?.userReserved).toBeGreaterThan(60); // Should get more than default
@@ -118,8 +120,8 @@ describe('SqliteAdaptiveRateLimitStore', () => {
         await store.record(resource, 'user');
       }
 
-      // Wait for recalculation
-      await sleep(150);
+      // Advance past the recalculation interval
+      now += 150;
 
       const status = await store.getStatus(resource);
       expect(status.adaptive?.userReserved).toBeGreaterThan(100); // Users get significant capacity
@@ -133,11 +135,11 @@ describe('SqliteAdaptiveRateLimitStore', () => {
       // First, establish some baseline activity that will age out
       await store.record(resource, 'user');
 
-      // Wait for sustained inactivity threshold
-      await sleep(2100); // Just over 2 seconds
+      // Advance past the sustained inactivity threshold
+      now += 2100; // Just over 2 seconds
 
-      // Wait for recalculation interval
-      await sleep(150);
+      // Advance past the recalculation interval
+      now += 150;
 
       const status = await store.getStatus(resource);
       expect(status.adaptive?.userReserved).toBe(0); // No user reservation
@@ -156,8 +158,8 @@ describe('SqliteAdaptiveRateLimitStore', () => {
         await store.record(resource, 'user');
       }
 
-      // Wait for recalculation
-      await sleep(150);
+      // Advance past the recalculation interval
+      now += 150;
 
       // Background requests should be blocked
       const backgroundCanProceed = await store.canProceed(
@@ -179,7 +181,7 @@ describe('SqliteAdaptiveRateLimitStore', () => {
         await store.record(resource, 'user');
       }
 
-      await sleep(150);
+      now += 150;
 
       const backgroundWaitTime = await store.getWaitTime(
         resource,
@@ -462,12 +464,12 @@ describe('SqliteAdaptiveRateLimitStore', () => {
       // Add requests and let them age out
       await store.record(resource, 'user');
 
-      // Wait for monitoring window to expire
-      await sleep(1100); // Just over 1 second
+      // Advance past the monitoring window
+      now += 1100; // Just over 1 second
 
       // Add another request to trigger cleanup
       await store.record(resource, 'user');
-      await sleep(150); // Wait for recalculation
+      now += 150; // Advance past the recalculation interval
 
       const status = await store.getStatus(resource);
       expect(status.adaptive?.recentUserActivity).toBe(1); // Only recent request should count
@@ -560,7 +562,7 @@ describe('SqliteAdaptiveRateLimitStore', () => {
       store.setResourceConfig(resource, { limit: 10, windowMs: 5 });
 
       await store.record(resource, 'user');
-      await sleep(20);
+      now += 20;
 
       await store.cleanup();
 
@@ -572,7 +574,7 @@ describe('SqliteAdaptiveRateLimitStore', () => {
       const resource = 'cleanup-default-resource';
       await store.record(resource, 'background');
 
-      await sleep(10);
+      now += 10;
       await store.cleanup();
 
       const stats = await store.getStats();

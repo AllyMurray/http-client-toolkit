@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "typescript": "7.0.2",
-    "rimraf": "6.1.4"
+    "rimraf": "6.1.5"
   },
   "files": [
     "dist/**"
