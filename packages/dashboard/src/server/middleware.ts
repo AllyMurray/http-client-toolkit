@@ -28,7 +28,7 @@ export function createDashboard(
       .then((handled) => {
         if (!handled) {
           // Serve static files / SPA
-          serveStatic(res, pathname);
+          serveStatic(res, pathname, opts.basePath);
         }
       })
       /* v8 ignore start -- defensive: apiRouter catches all expected errors internally */

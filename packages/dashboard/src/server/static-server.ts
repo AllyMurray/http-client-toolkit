@@ -60,7 +60,11 @@ function getIndexHtml(): string {
   return cachedIndexHtml;
 }
 
-export function serveStatic(res: ServerResponse, pathname: string): boolean {
+export function serveStatic(
+  res: ServerResponse,
+  pathname: string,
+  basePath = '/',
+): boolean {
   const dir = getClientDir();
 
   // Try to serve a static file
@@ -92,7 +96,7 @@ export function serveStatic(res: ServerResponse, pathname: string): boolean {
   }
 
   // SPA fallback: serve index.html
-  const html = getIndexHtml();
+  const html = withBasePath(getIndexHtml(), basePath);
   res.writeHead(200, {
     'Content-Type': 'text/html',
     'Content-Length': Buffer.byteLength(html),
@@ -100,4 +104,16 @@ export function serveStatic(res: ServerResponse, pathname: string): boolean {
   });
   res.end(html);
   return true;
+}
+
+export function withBasePath(html: string, basePath: string): string {
+  const path = basePath
+    .split('/')
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join('/');
+  return html.replace(
+    '<head>',
+    `<head><base href="/${path ? path + '/' : ''}">`,
+  );
 }

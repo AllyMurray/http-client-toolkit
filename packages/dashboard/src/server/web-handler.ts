@@ -5,6 +5,7 @@ import { validateDashboardOptions, type DashboardOptions } from '../config.js';
 import { createContext } from './clients.js';
 import type { ClientContext, MultiClientContext } from './handlers/health.js';
 import { rateLimitConfig, extractParam } from './request-helpers.js';
+import { withBasePath } from './static-server.js';
 
 export type DashboardFetchHandler = (request: Request) => Promise<Response>;
 
@@ -80,7 +81,7 @@ function getIndexHtml(): string {
   return cachedIndexHtml;
 }
 
-function serveStaticWeb(pathname: string): Response {
+function serveStaticWeb(pathname: string, basePath: string): Response {
   const dir = getClientDir();
 
   /* v8 ignore start -- static file serving requires real dist/client build artifacts */
@@ -111,7 +112,7 @@ function serveStaticWeb(pathname: string): Response {
   }
   /* v8 ignore stop */
 
-  const html = getIndexHtml();
+  const html = withBasePath(getIndexHtml(), basePath);
   return new Response(html, {
     status: 200,
     headers: {
@@ -431,7 +432,7 @@ export function createDashboardHandler(
       );
       if (apiResponse) return apiResponse;
 
-      return serveStaticWeb(pathname);
+      return serveStaticWeb(pathname, opts.basePath);
     } catch {
       return errorResponse('Internal server error', 500);
     }

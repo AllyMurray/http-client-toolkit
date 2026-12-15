@@ -41,7 +41,10 @@ const DashboardOptionsSchema = z
     clients: z
       .array(ClientConfigSchema)
       .min(1, 'At least one client is required'),
-    basePath: z.string().default('/'),
+    basePath: z
+      .string()
+      .default('/')
+      .transform((path) => '/' + path.split('/').filter(Boolean).join('/')),
     pollIntervalMs: z.number().int().positive().default(5000),
     readonly: z.boolean().default(false),
   })

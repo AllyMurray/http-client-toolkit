@@ -84,6 +84,24 @@ describe('createDashboardHandler', () => {
       expect(status).toBe(400);
     }
   });
+  it('resolves assets and API requests under the mount path', async () => {
+    const client = new HttpClient({
+      name: 'nested',
+      cache: { store: cacheStore },
+    });
+    const nested = createDashboardHandler({
+      clients: [{ client }],
+      basePath: '/ops/dashboard/',
+    });
+    for (const path of ['/ops/dashboard', '/ops/dashboard/']) {
+      expect(await (await nested(makeRequest(path))).text()).toContain(
+        '<base href="/ops/dashboard/">',
+      );
+    }
+    expect((await fetchJson(nested, '/ops/dashboard/api/health')).status).toBe(
+      200,
+    );
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

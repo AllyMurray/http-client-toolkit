@@ -10,7 +10,7 @@ import type {
 } from './types.js';
 
 async function fetchApi<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  const res = await fetch(new URL(path.slice(1), document.baseURI), init);
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
