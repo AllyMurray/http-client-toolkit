@@ -718,3 +718,15 @@ it('can fail a job without any listeners', async () => {
     jobs.destroy();
   }
 });
+
+it('elects a new owner after failure', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    await jobs.register('job');
+    await jobs.fail('job', new Error('failure'));
+    expect((await jobs.registerOrJoin('job')).isOwner).toBe(true);
+    expect((await jobs.registerOrJoin('job')).isOwner).toBe(false);
+  } finally {
+    jobs.destroy();
+  }
+});
