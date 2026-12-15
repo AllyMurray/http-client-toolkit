@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'http';
+import { z } from 'zod';
 
 export function parseUrl(
   req: IncomingMessage,
@@ -69,3 +70,8 @@ export async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
     req.on('error', reject);
   });
 }
+
+export const rateLimitConfig = z.strictObject({
+  limit: z.number().int().nonnegative(),
+  windowMs: z.number().int().positive(),
+});

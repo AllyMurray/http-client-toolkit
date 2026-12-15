@@ -69,6 +69,21 @@ describe('createDashboardHandler', () => {
       canUpdateConfig: false,
     });
   });
+  it('rejects malformed or invalid rate limits', async () => {
+    for (const body of [
+      '{',
+      JSON.stringify({ limit: -1, windowMs: 10 }),
+      JSON.stringify({ limit: 2, windowMs: 0 }),
+      JSON.stringify({ limit: 0.5, windowMs: 1 }),
+    ]) {
+      const { status } = await fetchJson(
+        handler,
+        '/api/clients/test-client/rate-limit/resources/api/config',
+        { method: 'PUT', body },
+      );
+      expect(status).toBe(400);
+    }
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

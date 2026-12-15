@@ -44,6 +44,21 @@ describe('createDashboard middleware', () => {
   let server: Server;
   let port: number;
 
+  it('rejects malformed or invalid rate limits', async () => {
+    for (const body of [
+      '{',
+      JSON.stringify({ limit: -1, windowMs: 10 }),
+      JSON.stringify({ limit: 2, windowMs: 0 }),
+      JSON.stringify({ limit: 0.5, windowMs: 1 }),
+    ]) {
+      const { status } = await fetchJson(
+        port,
+        '/api/clients/test-client/rate-limit/resources/api/config',
+        { method: 'PUT', body },
+      );
+      expect(status).toBe(400);
+    }
+  });
   beforeEach(async () => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

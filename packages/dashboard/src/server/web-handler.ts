@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { validateDashboardOptions, type DashboardOptions } from '../config.js';
 import { createContext } from './clients.js';
 import type { ClientContext, MultiClientContext } from './handlers/health.js';
-import { extractParam } from './request-helpers.js';
+import { rateLimitConfig, extractParam } from './request-helpers.js';
 
 export type DashboardFetchHandler = (request: Request) => Promise<Response>;
 
@@ -359,11 +359,12 @@ async function routeRateLimit(
       const name = extractParam(pathname, '/rate-limit/resources/:name/config');
       /* v8 ignore next -- unreachable: route pattern guarantees param presence */
       if (!name) return errorResponse('Not found', 404);
-      const body = (await request.json()) as {
-        limit: number;
-        windowMs: number;
-      };
-      await adapter.updateResourceConfig(name, body);
+      const body = rateLimitConfig.safeParse(
+        await request.json().catch(() => undefined),
+      );
+      if (!body.success)
+        return errorResponse('Invalid rate limit configuration', 400);
+      await adapter.updateResourceConfig(name, body.data);
       return jsonResponse({ updated: true });
     }
 
