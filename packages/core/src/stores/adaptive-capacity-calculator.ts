@@ -30,6 +30,22 @@ export class AdaptiveCapacityCalculator {
     totalLimit: number,
     activityMetrics: ActivityMetrics,
   ): DynamicCapacityResult {
+    const allocation = this.allocate(totalLimit, activityMetrics);
+    const userReserved = Math.max(
+      0,
+      Math.min(totalLimit, allocation.userReserved),
+    );
+    return {
+      ...allocation,
+      userReserved,
+      backgroundMax: totalLimit - userReserved,
+    };
+  }
+
+  private allocate(
+    totalLimit: number,
+    activityMetrics: ActivityMetrics,
+  ): DynamicCapacityResult {
     const recentUserActivity = this.getRecentActivity(
       activityMetrics.recentUserRequests,
     );

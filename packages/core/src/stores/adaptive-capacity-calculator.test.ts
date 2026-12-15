@@ -273,3 +273,15 @@ describe('AdaptiveCapacityCalculator', () => {
     ).toBe(0);
   });
 });
+
+it('bounds default reservations by the actual limit', () => {
+  const calculator = new AdaptiveCapacityCalculator();
+  for (const limit of [0, 1])
+    expect(
+      calculator.calculateDynamicCapacity('a', limit, {
+        recentUserRequests: [],
+        recentBackgroundRequests: [],
+        userActivityTrend: 'none',
+      }),
+    ).toMatchObject({ userReserved: limit, backgroundMax: 0 });
+});
