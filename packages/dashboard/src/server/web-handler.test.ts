@@ -41,6 +41,15 @@ describe('createDashboardHandler', () => {
     expect(await cacheStore.get('test-client:key')).toBeUndefined();
     expect(await cacheStore.get('other:key')).toBe('theirs');
   });
+  it('looks up an encoded scoped key', async () => {
+    await cacheStore.set('test-client:a/b', 'value', 60);
+    const { status, body } = await fetchJson(
+      handler,
+      '/api/clients/test-client/cache/entries/test-client%3Aa%2Fb',
+    );
+    expect(status).toBe(200);
+    expect(body.value).toBe('value');
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

@@ -37,7 +37,11 @@ export function extractParam(
 
   const paramIndex = patternParts.findIndex((p) => p.startsWith(':'));
   if (paramIndex === -1) return undefined;
-  return pathParts[paramIndex];
+  try {
+    return decodeURIComponent(pathParts[paramIndex]!);
+  } catch {
+    return undefined;
+  }
 }
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MB
