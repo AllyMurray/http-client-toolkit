@@ -634,7 +634,7 @@ export class HttpClient implements HttpClientContract {
 
     const nowSeconds = Math.floor(Date.now() / 1000);
 
-    if (parsed > nowSeconds + 1) {
+    if (parsed >= 1_000_000_000) {
       return Math.max(0, (parsed - nowSeconds) * 1000);
     }
 

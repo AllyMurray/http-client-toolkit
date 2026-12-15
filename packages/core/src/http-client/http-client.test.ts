@@ -5860,3 +5860,16 @@ test('transforms falsy JSON values', async () => {
     expect(await client.get(baseUrl)).toEqual({ data: value });
   }
 });
+
+test('distinguishes near and past epoch resets from durations', () => {
+  const client = new HttpClient({ name: 'reset' });
+  const now = Math.floor(Date.now() / 1000);
+  const spy = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+  try {
+    expect(client['parseResetMs'](String(now + 1))).toBe(1000);
+    expect(client['parseResetMs'](String(now - 1))).toBe(0);
+    expect(client['parseResetMs']('30')).toBe(30000);
+  } finally {
+    spy.mockRestore();
+  }
+});
