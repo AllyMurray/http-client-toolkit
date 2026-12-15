@@ -131,7 +131,7 @@ export class InMemoryRateLimitStore implements RateLimitStore {
   setResourceConfig(resource: string, config: RateLimitConfig): void {
     this.resourceConfigs.set(resource, config);
     // Reset existing limits for this resource to apply new config
-    this.limits.delete(resource);
+    void this.reset(resource);
   }
 
   /**

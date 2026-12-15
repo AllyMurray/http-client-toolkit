@@ -561,3 +561,10 @@ describe('InMemoryRateLimitStore', () => {
     });
   });
 });
+
+it('updates totals when changing resource configuration', async () => {
+  const limit = new InMemoryRateLimitStore({ cleanupIntervalMs: 0 });
+  await limit.record('x');
+  limit.setResourceConfig('x', { limit: 10, windowMs: 1000 });
+  expect(limit.getStats().totalRequests).toBe(0);
+});
