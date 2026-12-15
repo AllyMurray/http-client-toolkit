@@ -946,6 +946,7 @@ export class HttpClient implements HttpClientContract {
       cacheOverrides?: CacheOverrideOptions;
     },
     tags?: Array<string>,
+    prepared?: RequestInit,
   ): Promise<void> {
     const fetchHeaders = new Headers(requestHeaders);
     if (entry.metadata.etag) {
@@ -958,8 +959,8 @@ export class HttpClient implements HttpClientContract {
     const revalidationStartedAt = Date.now();
 
     try {
-      let revalInit: RequestInit = { headers: fetchHeaders };
-      if (this.options.requestInterceptor) {
+      let revalInit: RequestInit = { ...prepared, headers: fetchHeaders };
+      if (!prepared && this.options.requestInterceptor) {
         revalInit = await this.options.requestInterceptor(url, revalInit);
       }
 
@@ -1015,11 +1016,11 @@ export class HttpClient implements HttpClientContract {
           response.headers,
           response.status,
         );
-        if (newEntry.metadata.varyHeaders && requestHeaders) {
+        if (newEntry.metadata.varyHeaders) {
           const varyFields = parseVaryHeader(newEntry.metadata.varyHeaders);
           newEntry.metadata.varyValues = captureVaryValues(
             varyFields,
-            requestHeaders,
+            Object.fromEntries(new Headers(revalInit.headers)),
           );
         }
         const ttl = this.clampTTL(
@@ -1321,9 +1322,15 @@ export class HttpClient implements HttpClientContract {
     > | null,
     staleEntry: CacheEntry<unknown> | undefined,
     eventContext: RequestEventContext,
+    prepared?: RequestInit,
   ): Promise<
     | { notModified: true; refreshedEntry: CacheEntry<unknown> }
-    | { notModified: false; response: Response; parsedBody: ParsedResponseBody }
+    | {
+        notModified: false;
+        response: Response;
+        parsedBody: ParsedResponseBody;
+        sentHeaders?: HeadersInit;
+      }
   > {
     const maxAttempts = retryConfig ? retryConfig.maxRetries + 1 : 1;
     let hasScheduledRetry = false;
@@ -1343,7 +1350,14 @@ export class HttpClient implements HttpClientContract {
         }
 
         // Re-run interceptor each attempt (auth tokens may refresh)
-        if (this.options.requestInterceptor) {
+        if (prepared && attempt === 1) {
+          const effective = new Headers(prepared.headers);
+          for (const key of ['if-none-match', 'if-modified-since']) {
+            const validator = fetchHeaders.get(key);
+            if (validator && staleEntry) effective.set(key, validator);
+          }
+          fetchInit = { ...prepared, headers: effective };
+        } else if (this.options.requestInterceptor) {
           fetchInit = await this.options.requestInterceptor(url, fetchInit);
         }
 
@@ -1429,7 +1443,12 @@ export class HttpClient implements HttpClientContract {
           throw httpError;
         }
 
-        return { notModified: false, response, parsedBody };
+        return {
+          notModified: false,
+          response,
+          parsedBody,
+          sentHeaders: fetchInit.headers,
+        };
       } catch (fetchError) {
         // AbortError always propagates immediately — no retry
         if (fetchError instanceof Error && fetchError.name === 'AbortError') {
@@ -1542,14 +1561,12 @@ export class HttpClient implements HttpClientContract {
     } = {},
   ): Promise<Result> {
     const { signal, priority = 'background' } = options;
-    const headers =
+    let headers =
       options.headers && Object.fromEntries(new Headers(options.headers));
     const { endpoint, params } = this.parseUrlForHashing(url);
     const rawHash = hashRequest(endpoint, params);
-    let dedupeKey =
-      headers && Object.keys(headers).length
-        ? hashRequest(rawHash, headers)
-        : rawHash;
+    let prepared: RequestInit | undefined;
+    let dedupeKey = rawHash;
     const cacheHash = this.scopeKey(rawHash);
     const resource = this.resolveRateLimitKey(url);
     const cacheConfig = this.resolveCacheConfig(
@@ -1617,10 +1634,24 @@ export class HttpClient implements HttpClientContract {
       type: 'request:start',
     });
     try {
-      // 1. Cache — check for cached response
+      const cachedResult = this.stores.cache
+        ? await this.stores.cache.get(cacheHash)
+        : undefined;
+      // Reuse the intercepted init for the first attempt when request identity depends on it.
+      if (
+        this.options.requestInterceptor &&
+        (this.stores.dedupe ||
+          (isCacheEntry(cachedResult) && cachedResult.metadata.varyHeaders))
+      ) {
+        prepared = await this.options.requestInterceptor(url, {
+          signal,
+          ...(headers && { headers: new Headers(headers) }),
+        });
+        headers = Object.fromEntries(new Headers(prepared.headers));
+      }
+      if (this.stores.dedupe && headers && Object.keys(headers).length)
+        dedupeKey = hashRequest(rawHash, headers);
       if (this.stores.cache) {
-        const cachedResult = await this.stores.cache.get(cacheHash);
-
         if (cachedResult === undefined) {
           this.emitEvent({
             ...this.eventBase(requestContext),
@@ -1733,6 +1764,7 @@ export class HttpClient implements HttpClientContract {
                   headers,
                   cacheConfig,
                   options.cache?.tags,
+                  prepared,
                 );
                 this.pendingRevalidations.push(revalidation);
                 // Cleanup resolved promises periodically
@@ -1852,7 +1884,7 @@ export class HttpClient implements HttpClientContract {
 
       // 4. Execute the actual HTTP request (with optional retry)
       // Build base headers once — conditional headers on top of user headers
-      const fetchHeaders = new Headers(headers);
+      const fetchHeaders = new Headers(options.headers);
       if (staleEntry) {
         if (staleEntry.metadata.etag) {
           fetchHeaders.set('If-None-Match', staleEntry.metadata.etag);
@@ -1873,6 +1905,7 @@ export class HttpClient implements HttpClientContract {
         retryConfig,
         staleEntry,
         requestContext,
+        prepared,
       );
 
       // Handle 304 Not Modified
@@ -1937,9 +1970,12 @@ export class HttpClient implements HttpClientContract {
             response.headers,
             response.status,
           );
-          if (entry.metadata.varyHeaders && headers) {
+          if (entry.metadata.varyHeaders) {
             const varyFields = parseVaryHeader(entry.metadata.varyHeaders);
-            entry.metadata.varyValues = captureVaryValues(varyFields, headers);
+            entry.metadata.varyValues = captureVaryValues(
+              varyFields,
+              Object.fromEntries(new Headers(fetchResult.sentHeaders)),
+            );
           }
           const ttl = this.clampTTL(
             calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),

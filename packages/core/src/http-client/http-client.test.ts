@@ -753,6 +753,27 @@ describe('HttpClient', () => {
         await client.get(baseUrl, { headers: { Accept: accept } });
       expect(calls).toBe(2);
     });
+    test('matches intercepted headers without invoking the hook twice', async () => {
+      let token = 'a',
+        calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        requestInterceptor: (_, init) => {
+          calls++;
+          return { ...init, headers: { 'X-User': token } };
+        },
+        fetchFn: async (_, init) =>
+          Response.json(new Headers(init?.headers).get('x-user'), {
+            headers: { vary: 'X-User', 'cache-control': 'max-age=60' },
+          }),
+      });
+      expect(await client.get(baseUrl)).toBe('a');
+      token = 'b';
+      expect(await client.get(baseUrl)).toBe('b');
+      expect(await client.get(baseUrl)).toBe('b');
+      expect(calls).toBe(3);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
