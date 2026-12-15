@@ -45,8 +45,12 @@ export function createMemoryDedupeAdapter(
     },
 
     async getJob(hash: string): Promise<DedupeJobInfo | undefined> {
-      const jobs = memStore.listJobs(0, 1000);
-      return jobs.find((j) => j.hash === hash);
+      const size = 1000;
+      for (let offset = 0; ; offset += size) {
+        const jobs = memStore.listJobs(offset, size);
+        const match = jobs.find((job) => job.hash === hash);
+        if (match || jobs.length < size) return match;
+      }
     },
   };
 }
