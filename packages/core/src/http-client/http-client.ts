@@ -1004,7 +1004,7 @@ export class HttpClient implements HttpClientContract {
       if (response.ok) {
         const parsedBody = await this.parseResponseBody(response);
         let data: unknown = parsedBody.data;
-        if (this.options.responseTransformer && data) {
+        if (this.options.responseTransformer && data !== undefined) {
           data = this.options.responseTransformer(data);
         }
         if (this.options.responseHandler) {
@@ -1891,7 +1891,7 @@ export class HttpClient implements HttpClientContract {
 
       // 5. Apply response transformer if provided
       let data: unknown = parsedBody.data;
-      if (this.options.responseTransformer && data) {
+      if (this.options.responseTransformer && data !== undefined) {
         data = this.options.responseTransformer(data);
       }
 

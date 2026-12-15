@@ -5835,3 +5835,14 @@ describe('HttpClient', () => {
     );
   });
 });
+
+test('transforms falsy JSON values', async () => {
+  for (const value of [false, 0, '', null]) {
+    const client = new HttpClient({
+      name: 'transform',
+      fetchFn: async () => Response.json(value),
+      responseTransformer: (data) => ({ data }),
+    });
+    expect(await client.get(baseUrl)).toEqual({ data: value });
+  }
+});
