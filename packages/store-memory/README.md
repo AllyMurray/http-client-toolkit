@@ -10,7 +10,7 @@ Part of the [http-client-toolkit](https://github.com/AllyMurray/http-client-tool
 npm install @http-client-toolkit/core @http-client-toolkit/store-memory
 ```
 
-Requires Node.js >= 20.
+Requires Node.js >= 22.
 
 ## Usage
 
@@ -24,9 +24,9 @@ import {
 
 const client = new HttpClient({
   name: 'my-api',
-  cache: new InMemoryCacheStore(),
+  cache: { store: new InMemoryCacheStore(), ttl: 300 },
   dedupe: new InMemoryDedupeStore(),
-  rateLimit: new InMemoryRateLimitStore(),
+  rateLimit: { store: new InMemoryRateLimitStore() },
 });
 
 const data = await client.get<{ name: string }>(

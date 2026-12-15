@@ -20,6 +20,22 @@ const ddbMock = mockClient(DynamoDBDocumentClient);
 describe('DynamoDBDedupeStore', () => {
   let store: DynamoDBDedupeStore;
 
+  it('guards owner settlement with its job ID', async () => {
+    ddbMock
+      .on(UpdateCommand)
+      .resolvesOnce({})
+      .rejectsOnce(
+        Object.assign(new Error('stale'), {
+          name: 'ConditionalCheckFailedException',
+        }),
+      );
+    await store.complete('key', 'ok', 'owner');
+    await store.fail('key', new Error('old'), 'owner');
+    for (const call of ddbMock.commandCalls(UpdateCommand))
+      expect(call.args[0].input.ConditionExpression).toContain(
+        'jobId = :jobId',
+      );
+  });
   beforeEach(() => {
     ddbMock.reset();
     store = new DynamoDBDedupeStore({

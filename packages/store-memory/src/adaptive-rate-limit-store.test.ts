@@ -15,6 +15,23 @@ describe('AdaptiveRateLimitStore', () => {
   let store: AdaptiveRateLimitStore;
   const resource = 'test-resource';
 
+  it('applies the client default to unconfigured resources', async () => {
+    store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
+    store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });
+    expect(store.getResourceConfig('missing').limit).toBe(3);
+    expect(store.getResourceConfig('custom').limit).toBe(10);
+  });
+  it('reserves capacity before concurrent callers can reuse it', async () => {
+    store.setResourceConfig('race', { limit: 1, windowMs: 10000 });
+    const acquire = () => store.acquire('race', 'user');
+    expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
+  });
+  it('counts both priorities against the resource limit', async () => {
+    store.setResourceConfig('mixed', { limit: 20, windowMs: 60000 });
+    for (let i = 0; i < 19; i++) await store.record('mixed', 'background');
+    expect(await store.acquire('mixed', 'user')).toBe(true);
+    expect(await store.acquire('mixed', 'user')).toBe(false);
+  });
   beforeEach(() => {
     store = new AdaptiveRateLimitStore();
     vi.useFakeTimers();
@@ -149,7 +166,7 @@ describe('AdaptiveRateLimitStore', () => {
       expect(status.adaptive?.reason).toContain('background scale up');
     });
 
-    it('should give full capacity to background after sustained inactivity', async () => {
+    it('should keep one slot for returning users after sustained inactivity', async () => {
       // Simulate sustained inactivity (no recent requests)
       // But record old request to avoid completely empty state
       setSystemTime(new Date('2023-01-01T10:00:00Z')); // 2 hours ago
@@ -162,9 +179,9 @@ describe('AdaptiveRateLimitStore', () => {
 
       const status = await store.getStatus(resource);
 
-      expect(status.adaptive?.userReserved).toBe(0);
-      expect(status.adaptive?.backgroundMax).toBe(DEFAULT_LIMIT);
-      expect(status.adaptive?.reason).toContain('full capacity to background');
+      expect(status.adaptive?.userReserved).toBe(1);
+      expect(status.adaptive?.backgroundMax).toBe(DEFAULT_LIMIT - 1);
+      expect(await store.acquire(resource, 'user')).toBe(true);
     });
   });
 
@@ -197,7 +214,7 @@ describe('AdaptiveRateLimitStore', () => {
       });
 
       // Fill up user capacity
-      for (let i = 0; i < DEFAULT_LIMIT + 1; i++) {
+      for (let i = 0; i < DEFAULT_LIMIT * 0.9; i++) {
         await noPauseStore.record(resource, 'user');
       }
 
@@ -542,4 +559,20 @@ describe('AdaptiveRateLimitStore', () => {
       expect(status2.adaptive?.recentUserActivity).toBe(0);
     });
   });
+});
+
+it('uses the resource window for waits and long-term usage', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(2000000);
+  try {
+    const store = new AdaptiveRateLimitStore({
+      defaultConfig: { limit: 10, windowMs: 3600000 },
+    });
+    for (let i = 0; i < 5; i++) await store.record('r', 'background');
+    expect(await store.getWaitTime('r', 'background')).toBe(3600000);
+    clock.mockReturnValue(3000000);
+    await store.record('r', 'background');
+    expect((await store.getStatus('r')).remaining).toBe(4);
+  } finally {
+    clock.mockRestore();
+  }
 });

@@ -1,16 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import {
-  detectCacheAdapter,
-  detectDedupeAdapter,
-  detectRateLimitAdapter,
-} from '../adapters/detect.js';
-import {
-  normalizeClient,
-  validateDashboardOptions,
-  type DashboardOptions,
-} from '../config.js';
+import { validateDashboardOptions, type DashboardOptions } from '../config.js';
 import { createApiRouter } from './api-router.js';
-import type { ClientContext, MultiClientContext } from './handlers/health.js';
+import { createContext } from './clients.js';
 import { parseUrl } from './request-helpers.js';
 import { serveStatic } from './static-server.js';
 
@@ -25,28 +16,7 @@ export function createDashboard(
 ): DashboardMiddleware {
   const opts = validateDashboardOptions(options);
 
-  const clients = new Map<string, ClientContext>();
-  for (const clientConfig of opts.clients) {
-    const normalized = normalizeClient(clientConfig);
-    clients.set(normalized.name, {
-      name: normalized.name,
-      cache: normalized.cacheStore
-        ? detectCacheAdapter(normalized.cacheStore)
-        : undefined,
-      dedup: normalized.dedupeStore
-        ? detectDedupeAdapter(normalized.dedupeStore)
-        : undefined,
-      rateLimit: normalized.rateLimitStore
-        ? detectRateLimitAdapter(normalized.rateLimitStore)
-        : undefined,
-    });
-  }
-
-  const ctx: MultiClientContext = {
-    clients,
-    pollIntervalMs: opts.pollIntervalMs,
-    readonly: opts.readonly,
-  };
+  const ctx = createContext(opts);
 
   const apiRouter = createApiRouter(ctx);
 
@@ -58,7 +28,7 @@ export function createDashboard(
       .then((handled) => {
         if (!handled) {
           // Serve static files / SPA
-          serveStatic(res, pathname);
+          serveStatic(res, pathname, opts.basePath);
         }
       })
       /* v8 ignore start -- defensive: apiRouter catches all expected errors internally */

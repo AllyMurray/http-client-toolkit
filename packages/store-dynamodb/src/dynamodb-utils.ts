@@ -1,5 +1,6 @@
 import {
   BatchWriteCommand,
+  GetCommand,
   QueryCommand,
   type DynamoDBDocumentClient,
   type QueryCommandInput,
@@ -18,6 +19,34 @@ function getRetryDelayMs(attempt: number): number {
   const backoff = Math.min(1000, 50 * 2 ** attempt);
   const jitter = Math.floor(Math.random() * 25);
   return backoff + jitter;
+}
+
+export async function batchPutWithRetries(
+  docClient: DynamoDBDocumentClient,
+  tableName: string,
+  items: Array<DynamoItem>,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += 25) {
+    let pending = items.slice(i, i + 25);
+    for (let attempt = 0; pending.length; attempt++) {
+      const result = await docClient.send(
+        new BatchWriteCommand({
+          RequestItems: {
+            [tableName]: pending.map((Item) => ({ PutRequest: { Item } })),
+          },
+        }),
+      );
+      pending = (result.UnprocessedItems?.[tableName] ?? []).map(
+        (request) => request.PutRequest!.Item!,
+      );
+      if (!pending.length) break;
+      if (attempt >= MAX_BATCH_WRITE_RETRIES)
+        throw new Error(
+          `Failed to write all tags to table "${tableName}" after ${attempt + 1} attempts`,
+        );
+      await sleep(getRetryDelayMs(attempt));
+    }
+  }
 }
 
 export async function batchDeleteWithRetries(
@@ -197,4 +226,33 @@ export function assertDynamoKeyPart(
   if (Buffer.byteLength(value, 'utf8') > maxBytes) {
     throw new Error(`${label} exceeds maximum length of ${maxBytes} bytes`);
   }
+}
+
+// Read the revision before counting events. A concurrent reservation invalidates
+// the conditional write, so the caller must recount before retrying. The sort
+// key precedes TS# and is excluded from all sliding-window queries.
+export async function reservationGuard(
+  docClient: DynamoDBDocumentClient,
+  TableName: string,
+  resource: string,
+  revision: string,
+  ttl: number,
+) {
+  const Key = { pk: `RATELIMIT#${resource}`, sk: '!REVISION' };
+  const { Item } = await docClient.send(
+    new GetCommand({ TableName, Key, ConsistentRead: true }),
+  );
+  return {
+    Put: {
+      TableName,
+      Item: { ...Key, revision, ttl },
+      ...(Item
+        ? {
+            ConditionExpression: '#rev = :seen',
+            ExpressionAttributeNames: { '#rev': 'revision' },
+            ExpressionAttributeValues: { ':seen': Item.revision },
+          }
+        : { ConditionExpression: 'attribute_not_exists(pk)' }),
+    },
+  };
 }

@@ -26,8 +26,8 @@ import {
   assertDynamoKeyPart,
   batchDeleteWithRetries,
   isConditionalTransactionFailure,
+  reservationGuard,
   queryCountAllPages,
-  queryCountUpTo,
   queryItemsAllPages,
 } from './dynamodb-utils.js';
 import { throwIfDynamoTableMissing } from './table-missing-error.js';
@@ -163,38 +163,29 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
     const now = Date.now();
-    const windowStart = now - config.windowMs;
-    const ttl = Math.floor((now + config.windowMs) / 1000);
+    const ttl = Math.ceil((now + config.windowMs) / 1000);
     const uuid = randomUUID();
-    const slotPrefix = `RATELIMIT_SLOT#${resource}#${priority}`;
-    const startSlot = Math.floor(Math.random() * limitForPriority);
-
-    for (let offset = 0; offset < limitForPriority; offset++) {
-      const slot = (startSlot + offset) % limitForPriority;
-
+    for (let attempt = 0; attempt < Math.min(config.limit, 10); attempt++) {
       try {
+        const guard = await reservationGuard(
+          this.docClient,
+          this.tableName,
+          resource,
+          uuid,
+          ttl,
+        );
+        if (
+          !(await this.hasPriorityCapacityInWindow(
+            resource,
+            priority,
+            limitForPriority,
+          ))
+        )
+          return false;
         await this.docClient.send(
           new TransactWriteCommand({
             TransactItems: [
-              {
-                Put: {
-                  TableName: this.tableName,
-                  Item: {
-                    pk: slotPrefix,
-                    sk: `SLOT#${slot}`,
-                    timestamp: now,
-                    ttl,
-                  },
-                  ConditionExpression:
-                    'attribute_not_exists(pk) OR #timestamp < :windowStart',
-                  ExpressionAttributeNames: {
-                    '#timestamp': 'timestamp',
-                  },
-                  ExpressionAttributeValues: {
-                    ':windowStart': windowStart,
-                  },
-                },
-              },
+              guard,
               {
                 Put: {
                   TableName: this.tableName,
@@ -251,7 +242,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
     const now = Date.now();
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
-    const ttl = Math.floor((now + config.windowMs) / 1000);
+    const ttl = Math.ceil((now + config.windowMs) / 1000);
     const uuid = randomUUID();
 
     try {
@@ -419,7 +410,15 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
   setResourceConfig(resource: string, config: RateLimitConfig): void {
     this.assertValidResource(resource);
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      this.cachedCapacity.clear();
+      this.lastCapacityUpdate.clear();
+      return;
+    }
     this.resourceConfigs.set(resource, config);
+    this.cachedCapacity.delete(resource);
+    this.lastCapacityUpdate.delete(resource);
   }
 
   getResourceConfig(resource: string): RateLimitConfig {
@@ -686,21 +685,22 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     const windowStart = now - config.windowMs;
 
     try {
-      const { reachedLimit } = await queryCountUpTo(
-        this.docClient,
-        {
-          TableName: this.tableName,
-          IndexName: 'gsi1',
-          KeyConditionExpression: 'gsi1pk = :gsi1pk AND gsi1sk >= :skStart',
-          ExpressionAttributeValues: {
-            ':gsi1pk': `RATELIMIT#${resource}#${priority}`,
-            ':skStart': `TS#${windowStart}`,
-          },
+      const events = await queryItemsAllPages(this.docClient, {
+        TableName: this.tableName,
+        ConsistentRead: true,
+        KeyConditionExpression: 'pk = :pk AND sk >= :skStart',
+        ExpressionAttributeValues: {
+          ':pk': `RATELIMIT#${resource}`,
+          ':skStart': `TS#${windowStart}`,
         },
-        limit,
+        ProjectionExpression: '#priority',
+        ExpressionAttributeNames: { '#priority': 'priority' },
+      });
+      return (
+        events.length < config.limit &&
+        events.filter((item) => (item.priority ?? 'background') === priority)
+          .length < limit
       );
-
-      return !reachedLimit;
     } catch (error: unknown) {
       throwIfDynamoTableMissing(error, this.tableName);
       throw error;

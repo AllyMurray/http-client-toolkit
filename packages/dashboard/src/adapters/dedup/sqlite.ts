@@ -48,8 +48,12 @@ export function createSqliteDedupeAdapter(
     },
 
     async getJob(hash: string): Promise<DedupeJobInfo | undefined> {
-      const results = await sqlStore.listJobs(0, 1000);
-      return results.find((j) => j.hash === hash);
+      const size = 1000;
+      for (let offset = 0; ; offset += size) {
+        const jobs = await sqlStore.listJobs(offset, size);
+        const match = jobs.find((job) => job.hash === hash);
+        if (match || jobs.length < size) return match;
+      }
     },
   };
 }

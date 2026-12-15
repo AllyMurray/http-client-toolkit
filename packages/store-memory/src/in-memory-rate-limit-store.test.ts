@@ -12,6 +12,18 @@ describe('InMemoryRateLimitStore', () => {
   let store: InMemoryRateLimitStore;
   const defaultConfig = { limit: 5, windowMs: 1000 };
 
+  it('applies the client default to unconfigured resources', async () => {
+    await store.record('missing');
+    store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
+    store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });
+    expect(store.getResourceConfig('missing').limit).toBe(3);
+    expect(store.getResourceConfig('custom').limit).toBe(10);
+  });
+  it('reserves capacity before concurrent callers can reuse it', async () => {
+    store.setResourceConfig('race', { limit: 1, windowMs: 10000 });
+    const acquire = () => store.acquire('race');
+    expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
+  });
   beforeEach(() => {
     store = new InMemoryRateLimitStore({ defaultConfig });
   });
@@ -560,4 +572,11 @@ describe('InMemoryRateLimitStore', () => {
       expect(status.remaining).toBe(defaultConfig.limit - 1);
     });
   });
+});
+
+it('updates totals when changing resource configuration', async () => {
+  const limit = new InMemoryRateLimitStore({ cleanupIntervalMs: 0 });
+  await limit.record('x');
+  limit.setResourceConfig('x', { limit: 10, windowMs: 1000 });
+  expect(limit.getStats().totalRequests).toBe(0);
 });

@@ -1,4 +1,5 @@
 import { StoreInfo } from './StoreInfo.js';
+import { rateLimitCount } from '../api/rate-limit-count.js';
 import type { ClientStoreInfo } from '../api/types.js';
 import { useCacheStats } from '../hooks/useCacheStats.js';
 import { useDedupeStats } from '../hooks/useDedup.js';
@@ -183,12 +184,14 @@ export function Dashboard({
               <OverviewStat
                 label="Rate Limited"
                 value={String(
-                  (rateLimitStats.data.stats as Record<string, number>)
-                    .rateLimitedResources ?? 0,
+                  rateLimitCount(
+                    rateLimitStats.data.stats.rateLimitedResources,
+                  ),
                 )}
                 variant={
-                  ((rateLimitStats.data.stats as Record<string, number>)
-                    .rateLimitedResources ?? 0) > 0
+                  rateLimitCount(
+                    rateLimitStats.data.stats.rateLimitedResources,
+                  ) > 0
                     ? 'danger'
                     : 'success'
                 }

@@ -164,7 +164,7 @@ describe('AdaptiveCapacityCalculator', () => {
     expect(result.reason).toContain('No user activity yet');
   });
 
-  it('gives full capacity to background after sustained inactivity', () => {
+  it('keeps one slot for returning users after sustained inactivity', () => {
     const calculator = new AdaptiveCapacityCalculator({
       sustainedInactivityThresholdMs: 60_000,
       monitoringWindowMs: 120_000,
@@ -176,8 +176,8 @@ describe('AdaptiveCapacityCalculator', () => {
       userActivityTrend: 'none',
     });
 
-    expect(result.userReserved).toBe(0);
-    expect(result.backgroundMax).toBe(50);
+    expect(result.userReserved).toBe(1);
+    expect(result.backgroundMax).toBe(49);
     expect(result.reason).toContain('Sustained zero activity');
   });
 
@@ -272,4 +272,31 @@ describe('AdaptiveCapacityCalculator', () => {
       ).getSustainedInactivityPeriod([]),
     ).toBe(0);
   });
+});
+
+it('bounds default reservations by the actual limit', () => {
+  const calculator = new AdaptiveCapacityCalculator();
+  for (const limit of [0, 1])
+    expect(
+      calculator.calculateDynamicCapacity('a', limit, {
+        recentUserRequests: [],
+        recentBackgroundRequests: [],
+        userActivityTrend: 'none',
+      }),
+    ).toMatchObject({ userReserved: limit, backgroundMax: 0 });
+});
+
+it('allocates whole slots under dynamic scaling', () => {
+  const now = Date.now();
+  const result = new AdaptiveCapacityCalculator().calculateDynamicCapacity(
+    'x',
+    60,
+    {
+      recentUserRequests: [now, now, now],
+      recentBackgroundRequests: [],
+      userActivityTrend: 'increasing',
+    },
+  );
+  expect(result.userReserved).toBe(37);
+  expect(result.backgroundMax).toBe(23);
 });

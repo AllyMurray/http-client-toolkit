@@ -555,7 +555,7 @@ describe('InMemoryDedupeStore', () => {
       const result1 = await store.waitFor(hash1);
       const result2 = await store.waitFor(hash2);
 
-      expect(result1).toBeUndefined();
+      expect(result1).toBeNull();
       expect(result2).toBeUndefined();
     });
 
@@ -706,4 +706,56 @@ describe('InMemoryDedupeStore', () => {
       await store.complete('hash1', undefined);
     });
   });
+});
+
+it('can fail a job without any listeners', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    await jobs.register('alone');
+    await jobs.fail('alone', new Error('failure'));
+    expect(await jobs.waitFor('alone')).toBeUndefined();
+  } finally {
+    jobs.destroy();
+  }
+});
+
+it('elects a new owner after failure', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    await jobs.register('job');
+    await jobs.fail('job', new Error('failure'));
+    expect((await jobs.registerOrJoin('job')).isOwner).toBe(true);
+    expect((await jobs.registerOrJoin('job')).isOwner).toBe(false);
+  } finally {
+    jobs.destroy();
+  }
+});
+
+it('never joins completed or expired jobs', async () => {
+  const jobs = new InMemoryDedupeStore({ jobTimeoutMs: 1 });
+  try {
+    await jobs.register('key');
+    await jobs.complete('key', 1);
+    expect((await jobs.registerOrJoin('key')).isOwner).toBe(true);
+    await Bun.sleep(5);
+    expect((await jobs.registerOrJoin('key')).isOwner).toBe(true);
+  } finally {
+    jobs.destroy();
+  }
+});
+
+it('ignores late owners after replacement', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    const old = await jobs.register('key');
+    await jobs.clear();
+    const current = await jobs.register('key');
+    await jobs.complete('key', 'old', old);
+    await jobs.fail('key', new Error('old'), old);
+    expect(await jobs.isInProgress('key')).toBe(true);
+    await jobs.complete('key', 'new', current);
+    expect(await jobs.waitFor('key')).toBe('new');
+  } finally {
+    jobs.destroy();
+  }
 });

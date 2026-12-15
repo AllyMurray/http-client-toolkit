@@ -29,6 +29,79 @@ describe('createDashboardHandler', () => {
   let rateLimitStore: InMemoryRateLimitStore;
   let handler: DashboardFetchHandler;
 
+  it('clears only the selected client scope', async () => {
+    await cacheStore.set('test-client:key', 'mine', 60);
+    await cacheStore.set('other:key', 'theirs', 60);
+    const { status } = await fetchJson(
+      handler,
+      '/api/clients/test-client/cache/entries',
+      { method: 'DELETE' },
+    );
+    expect(status).toBe(200);
+    expect(await cacheStore.get('test-client:key')).toBeUndefined();
+    expect(await cacheStore.get('other:key')).toBe('theirs');
+  });
+  it('looks up an encoded scoped key', async () => {
+    await cacheStore.set('test-client:a/b', 'value', 60);
+    const { status, body } = await fetchJson(
+      handler,
+      '/api/clients/test-client/cache/entries/test-client%3Aa%2Fb',
+    );
+    expect(status).toBe(200);
+    expect(body.value).toBe('value');
+  });
+  it('omits writable capabilities in read-only mode', async () => {
+    const client = new HttpClient({
+      name: 'view',
+      cache: { store: cacheStore },
+      rateLimit: { store: rateLimitStore },
+    });
+    const { body } = await fetchJson(
+      createDashboardHandler({ readonly: true, clients: [{ client }] }),
+      '/api/health',
+    );
+    expect(body.clients.view.cache.capabilities).toMatchObject({
+      canDelete: false,
+      canClear: false,
+    });
+    expect(body.clients.view.rateLimit.capabilities).toMatchObject({
+      canReset: false,
+      canUpdateConfig: false,
+    });
+  });
+  it('rejects malformed or invalid rate limits', async () => {
+    for (const body of [
+      '{',
+      JSON.stringify({ limit: -1, windowMs: 10 }),
+      JSON.stringify({ limit: 2, windowMs: 0 }),
+      JSON.stringify({ limit: 0.5, windowMs: 1 }),
+    ]) {
+      const { status } = await fetchJson(
+        handler,
+        '/api/clients/test-client/rate-limit/resources/api/config',
+        { method: 'PUT', body },
+      );
+      expect(status).toBe(400);
+    }
+  });
+  it('resolves assets and API requests under the mount path', async () => {
+    const client = new HttpClient({
+      name: 'nested',
+      cache: { store: cacheStore },
+    });
+    const nested = createDashboardHandler({
+      clients: [{ client }],
+      basePath: '/ops/dashboard/',
+    });
+    for (const path of ['/ops/dashboard', '/ops/dashboard/']) {
+      expect(await (await nested(makeRequest(path))).text()).toContain(
+        '<base href="/ops/dashboard/">',
+      );
+    }
+    expect((await fetchJson(nested, '/ops/dashboard/api/health')).status).toBe(
+      200,
+    );
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

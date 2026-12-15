@@ -37,7 +37,7 @@ export interface RetryOptions {
   /** Maximum number of retry attempts. Default: 3 */
   maxRetries?: number;
   /** Called before each retry. Return `false` to stop retrying. */
-  onRetry?: (context: RetryContext, attempt: number, delay: number) => void;
+  onRetry?: (context: RetryContext, attempt: number, delay: number) => unknown;
   /** Custom condition to determine if a request should be retried. */
   retryCondition?: (context: RetryContext, attempt: number) => boolean;
 }

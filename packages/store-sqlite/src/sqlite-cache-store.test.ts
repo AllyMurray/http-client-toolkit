@@ -8,6 +8,21 @@ describe('SQLiteCacheStore', () => {
   let store: SQLiteCacheStore;
   const testDbPath = path.join(__dirname, 'test-cache.db');
 
+  it('drops stale tag associations on read expiration', async () => {
+    await store.setWithTags('key', 1, -1, ['tag']);
+    expect(await store.get('key')).toBeUndefined();
+    await store.set('key', 2, 60);
+    expect(await store.invalidateByTag('tag')).toBe(0);
+    expect(await store.get('key')).toBe(2);
+  });
+  it('clears only literal, case-sensitive prefixes', async () => {
+    for (const key of ['api_:x', 'api1:x', 'API_:x'])
+      await store.set(key, 1, 60);
+    await store.clear('api_:');
+    expect(await store.get('api_:x')).toBeUndefined();
+    expect(await store.get('api1:x')).toBe(1);
+    expect(await store.get('API_:x')).toBe(1);
+  });
   beforeEach(() => {
     // Clean up any existing test database
     if (fs.existsSync(testDbPath)) {
@@ -858,4 +873,16 @@ describe('SQLiteCacheStore', () => {
       );
     });
   });
+});
+
+it('preserves tags on oversized replacements', async () => {
+  const cache = new SQLiteCacheStore({ maxEntrySizeBytes: 5 });
+  try {
+    await cache.setWithTags('x', 'ok', 10, ['before']);
+    await cache.setWithTags('x', 'too large', 10, ['after']);
+    expect(await cache.invalidateByTag('after')).toBe(0);
+    expect(await cache.invalidateByTag('before')).toBe(1);
+  } finally {
+    await cache.close();
+  }
 });

@@ -713,6 +713,204 @@ describe('HttpClient', () => {
       };
     }
 
+    test('keeps special query names distinct', async () => {
+      let count = 0;
+      const client = new HttpClient({
+        name: 'keys',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(++count, {
+            headers: { 'cache-control': 'max-age=60' },
+          }),
+      });
+      for (const value of ['a', 'b'])
+        await client.get(baseUrl + '?__proto__=' + value);
+      expect(count).toBe(2);
+    });
+    test('fresh hits bypass cooldowns', async () => {
+      const client = new HttpClient({
+        name: 'cached',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(1, {
+            headers: { 'cache-control': 'max-age=10', 'retry-after': '30' },
+          }),
+      });
+      await client.get(baseUrl);
+      expect(await client.get(baseUrl)).toBe(1);
+    });
+    test('matches mixed-case Vary headers by value', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(++calls, {
+            headers: { vary: 'Accept', 'cache-control': 'max-age=60' },
+          }),
+      });
+      for (const accept of ['a', 'b'])
+        await client.get(baseUrl, { headers: { Accept: accept } });
+      expect(calls).toBe(2);
+    });
+    test('matches intercepted headers without invoking the hook twice', async () => {
+      let token = 'a',
+        calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        requestInterceptor: (_, init) => {
+          calls++;
+          return { ...init, headers: { 'X-User': token } };
+        },
+        fetchFn: async (_, init) =>
+          Response.json(new Headers(init?.headers).get('x-user'), {
+            headers: { vary: 'X-User', 'cache-control': 'max-age=60' },
+          }),
+      });
+      expect(await client.get(baseUrl)).toBe('a');
+      token = 'b';
+      expect(await client.get(baseUrl)).toBe('b');
+      expect(await client.get(baseUrl)).toBe('b');
+      expect(calls).toBe(3);
+    });
+    test('serves headerless responses for their configured lifetime', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore(), ttl: 300 },
+        fetchFn: async () => Response.json(++calls),
+      });
+      await client.get(baseUrl);
+      expect(await client.get(baseUrl)).toBe(1);
+    });
+    test('evicts no-store revalidations including 304 and background responses', async () => {
+      for (const background of [true, false]) {
+        let calls = 0;
+        const store = makeCacheStore();
+        const client = new HttpClient({
+          name: 'policy',
+          cache: { store },
+          fetchFn: async () =>
+            ++calls === 1
+              ? Response.json('first', {
+                  headers: {
+                    etag: '"v1"',
+                    'cache-control': background
+                      ? 'max-age=0, stale-while-revalidate=60'
+                      : 'no-cache',
+                  },
+                })
+              : new Response(null, {
+                  status: background ? 200 : 304,
+                  headers: { 'cache-control': 'no-store' },
+                }),
+        });
+        await client.get(baseUrl);
+        await client.get(baseUrl);
+        await client.flushRevalidations();
+        expect(store._store.size).toBe(0);
+      }
+    });
+    test('a no-store replacement removes the previous stale candidate', async () => {
+      let calls = 0;
+      const store = makeCacheStore();
+      const client = new HttpClient({
+        name: 'policy',
+        cache: { store },
+        fetchFn: async () =>
+          Response.json('ok', {
+            headers: {
+              'cache-control':
+                ++calls === 1 ? 'max-age=0, stale-if-error=60' : 'no-store',
+            },
+          }),
+      });
+      await client.get(baseUrl);
+      await client.get(baseUrl);
+      expect(store._store.size).toBe(0);
+    });
+    test('stale-if-error propagates validation errors', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        responseHandler: (data) => {
+          if (++calls > 1) throw new TypeError('invalid response');
+          return data;
+        },
+        fetchFn: async () =>
+          Response.json(1, {
+            headers: { 'cache-control': 'max-age=0, stale-if-error=60' },
+          }),
+      });
+      await client.get(baseUrl);
+      await expect(client.get(baseUrl)).rejects.toThrow('invalid response');
+    });
+    test('blocks a background refresh when capacity is exhausted', async () => {
+      const fetchFn = vi.fn(async () =>
+        Response.json(1, {
+          headers: { 'cache-control': 'max-age=0, stale-while-revalidate=60' },
+        }),
+      );
+      const client = new HttpClient({
+        name: 'quota',
+        cache: { store: makeCacheStore() },
+        rateLimit: {
+          store: {
+            async canProceed() {
+              return !fetchFn.mock.calls.length;
+            },
+            async getWaitTime() {
+              return 1000;
+            },
+            async getStatus() {
+              throw Error();
+            },
+            async record() {},
+            async reset() {},
+          },
+        },
+        fetchFn,
+      });
+      await client.get(baseUrl);
+      await client.get(baseUrl);
+      await client.flushRevalidations();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+    test('coalesces stale refreshes and discards responses after clearing', async () => {
+      for (const status of [200, 304]) {
+        const store = makeCacheStore();
+        let finish!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+        const fetchFn = vi.fn(async () =>
+          Response.json(1, {
+            headers: {
+              'cache-control': 'max-age=0, stale-while-revalidate=60',
+            },
+          }),
+        );
+        fetchFn
+          .mockImplementationOnce(fetchFn.getMockImplementation()!)
+          .mockImplementationOnce(() => pending);
+        const client = new HttpClient({
+          name: 'clear',
+          fetchFn,
+          cache: { store },
+        });
+        await client.get(baseUrl);
+        await Promise.all([client.get(baseUrl), client.get(baseUrl)]);
+        await client.clearCache();
+        finish(
+          status === 200 ? Response.json(2) : new Response(null, { status }),
+        );
+        await client.flushRevalidations();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        expect(store._store.size).toBe(0);
+      }
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
@@ -1699,7 +1897,6 @@ describe('HttpClient', () => {
       });
 
       let job: Deferred | undefined;
-      let waitForCalls = 0;
       let registerOrJoinCalls = 0;
 
       const dedupeStoreStub = {
@@ -1707,12 +1904,6 @@ describe('HttpClient', () => {
           return 'owner-job';
         },
         async waitFor() {
-          waitForCalls += 1;
-
-          if (waitForCalls <= 2) {
-            return undefined;
-          }
-
           resolveJoinerWaiting();
 
           try {
@@ -1850,8 +2041,7 @@ describe('HttpClient', () => {
       const reqA = clientA.get(`${baseUrl}/pending-a`);
       const reqB = clientB.get(`${alternateBaseUrl}/pending-b`);
 
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       // Each client only sees its own resource.
       expect(clientA.getPendingRequestCount(ownerResource)).toBe(1);
@@ -1891,8 +2081,7 @@ describe('HttpClient', () => {
       const reqA = client.get(`${baseUrl}/a`);
       const reqB = client.get(`${alternateBaseUrl}/b`);
 
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(client.getPendingRequestCount(baseUrl)).toBe(1);
       expect(client.getPendingRequestCount(alternateBaseUrl)).toBe(1);
@@ -2999,7 +3188,7 @@ describe('HttpClient', () => {
       ).toBe(false);
       expect(
         client.isServerErrorOrNetworkFailure(new TypeError('fetch failed')),
-      ).toBe(true);
+      ).toBe(false);
       expect(client.isServerErrorOrNetworkFailure(new Error('other'))).toBe(
         false,
       );
@@ -5834,4 +6023,197 @@ describe('HttpClient', () => {
       expect.objectContaining({ type: 'request:error', error: failure }),
     );
   });
+});
+
+test('transforms falsy JSON values', async () => {
+  for (const value of [false, 0, '', null]) {
+    const client = new HttpClient({
+      name: 'transform',
+      fetchFn: async () => Response.json(value),
+      responseTransformer: (data) => ({ data }),
+    });
+    expect(await client.get(baseUrl)).toEqual({ data: value });
+  }
+});
+
+test('distinguishes near and past epoch resets from durations', () => {
+  const client = new HttpClient({ name: 'reset' });
+  const now = Math.floor(Date.now() / 1000);
+  const spy = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+  try {
+    expect(client['parseResetMs'](String(now + 1))).toBe(1000);
+    expect(client['parseResetMs'](String(now - 1))).toBe(0);
+    expect(client['parseResetMs']('30')).toBe(30000);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('allows onRetry to cancel HTTP and network retries', async () => {
+  for (const network of [false, true]) {
+    let calls = 0;
+    const client = new HttpClient({
+      name: 'cancel',
+      retry: { onRetry: () => false },
+      fetchFn: async () => {
+        calls++;
+        if (network) throw new TypeError('offline');
+        return new Response(null, { status: 500 });
+      },
+    });
+    await expect(client.get(baseUrl)).rejects.toThrow();
+    expect(calls).toBe(1);
+  }
+});
+
+test('registration errors cannot fail another job', async () => {
+  const fail = vi.fn(async () => {});
+  const client = new HttpClient({
+    name: 'test',
+    dedupe: {
+      register: async () => {
+        throw new Error('registration');
+      },
+      isInProgress: async () => false,
+      waitFor: async () => undefined,
+      complete: async () => {},
+      fail,
+    },
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow('registration');
+  expect(fail).not.toHaveBeenCalled();
+});
+
+test('observes cooldown write errors', async () => {
+  const client = new HttpClient({
+    name: 'quota',
+    rateLimit: {
+      store: {
+        async setCooldown() {
+          throw new Error('write failed');
+        },
+        async getStatus() {
+          return { remaining: 0, limit: 0, resetTime: new Date() };
+        },
+        async canProceed() {
+          return true;
+        },
+        async record() {},
+        async reset() {},
+        async getWaitTime() {
+          return 0;
+        },
+      },
+    },
+    fetchFn: async () => Response.json(1, { headers: { 'retry-after': '1' } }),
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow('write failed');
+});
+
+test('uses separate dedupe keys for distinct credentials', async () => {
+  const keys = new Set<string>();
+  const client = new HttpClient({
+    name: 'vary',
+    dedupe: {
+      async register(hash) {
+        keys.add(hash);
+        return hash;
+      },
+      async isInProgress() {
+        return false;
+      },
+      async waitFor() {},
+      async complete() {},
+      async fail() {},
+    },
+    fetchFn: async () => Response.json(1),
+  });
+  for (const authorization of ['a', 'b'])
+    await client.get(baseUrl, { headers: { authorization } });
+  expect(keys.size).toBe(2);
+});
+
+test('aborting a joiner releases its wait without failing the owner', async () => {
+  const fail = vi.fn(async () => {});
+  const controller = new AbortController();
+  const client = new HttpClient({
+    name: 'join',
+    dedupe: {
+      async register() {
+        return 'job';
+      },
+      async isInProgress() {
+        return true;
+      },
+      async waitFor() {
+        return new Promise(() => {});
+      },
+      async complete() {},
+      fail,
+    },
+  });
+  const waiting = client.get(baseUrl, { signal: controller.signal });
+  await Bun.sleep(1);
+  controller.abort();
+  await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(
+    client.get(baseUrl, { signal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fail).not.toHaveBeenCalled();
+});
+
+test('shares successful empty responses with joiners', async () => {
+  let completed: unknown;
+  const client = new HttpClient({
+    name: 'empty',
+    dedupe: {
+      async registerOrJoin() {
+        return { jobId: 'job', isOwner: !completed };
+      },
+      async register() {
+        return 'job';
+      },
+      async waitFor() {
+        return completed;
+      },
+      async complete(_, value) {
+        completed = value;
+      },
+      async fail() {},
+      async isInProgress() {
+        return true;
+      },
+    },
+    fetchFn: async () => {
+      if (completed) throw Error('extra fetch');
+      return new Response(null, { status: 204 });
+    },
+  });
+  await client.get(baseUrl);
+  expect(await client.get(baseUrl)).toBeUndefined();
+});
+
+test('counts a rejected upstream response against quota', async () => {
+  const record = vi.fn(async () => {});
+  const client = new HttpClient({
+    name: 'quota',
+    rateLimit: {
+      store: {
+        record,
+        async canProceed() {
+          return true;
+        },
+        async getWaitTime() {
+          return 0;
+        },
+        async getStatus() {
+          throw Error();
+        },
+        async reset() {},
+      },
+    },
+    fetchFn: async () => new Response(null, { status: 500 }),
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow();
+  expect(record).toHaveBeenCalledTimes(1);
 });

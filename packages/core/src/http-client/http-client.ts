@@ -1,5 +1,4 @@
 import {
-  parseCacheControl,
   createCacheEntry,
   refreshCacheEntry,
   isCacheEntry,
@@ -77,6 +76,44 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
       }
     }
   });
+}
+
+// A successful empty response must survive JSON-backed stores and remain
+// distinguishable from a failed wait. Bind the marker to this job only.
+function completeJob(
+  store: DedupeStore,
+  key: string,
+  jobId: string,
+  result: unknown,
+): Promise<void> {
+  const value =
+    result === undefined && store.registerOrJoin
+      ? { __emptyJob: jobId }
+      : result;
+  return store.complete(key, value, jobId);
+}
+function unpackJobResult(value: unknown, jobId: string): unknown {
+  return (value as { __emptyJob?: string } | null)?.__emptyJob === jobId
+    ? undefined
+    : value;
+}
+
+async function waitForJob(
+  promise: Promise<unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!signal) return promise;
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export interface HttpClientStores {
@@ -249,10 +286,13 @@ export {
   type RetryOptions,
 };
 
+class NetworkFailure extends TypeError {}
+
 export class HttpClient implements HttpClientContract {
   public readonly name: string;
   public readonly stores: HttpClientStores;
   private serverCooldowns = new Map<string, number>();
+  private readonly activeRefreshes = new Map<string, symbol>();
   private pendingRevalidations: Array<Promise<void>> = [];
   private requestSequence = 0;
   private pendingRequestCounts = new Map<string, number>();
@@ -502,12 +542,30 @@ export class HttpClient implements HttpClientContract {
    */
   private async cacheSet(
     hash: string,
-    value: unknown,
-    ttl: number,
+    value: CacheEntry,
+    fallbackTTL: number,
     tags?: Array<string>,
+    overrides?: CacheOverrideOptions,
   ): Promise<void> {
     /* v8 ignore next -- callers always gate on this.stores.cache */
     if (!this.stores.cache) return;
+    this.activeRefreshes.delete(hash);
+    const metadata = value.metadata;
+    if (metadata.cacheControl.noStore && !overrides?.ignoreNoStore) {
+      await this.stores.cache.delete(hash);
+      return;
+    }
+    if (
+      metadata.cacheControl.maxAge === undefined &&
+      metadata.expires === undefined &&
+      !metadata.lastModified
+    ) {
+      metadata.fallbackTTL = this.clampTTL(fallbackTTL, overrides);
+    }
+    const ttl = this.clampTTL(
+      calculateStoreTTL(metadata, fallbackTTL),
+      overrides,
+    );
     if (tags && tags.length > 0) {
       await this.stores.cache.setWithTags(
         hash,
@@ -531,7 +589,7 @@ export class HttpClient implements HttpClientContract {
   } {
     const urlObj = new URL(url);
     const endpoint = `${urlObj.origin}${urlObj.pathname}`;
-    const params: Record<string, unknown> = {};
+    const params: Record<string, unknown> = Object.create(null);
 
     urlObj.searchParams.forEach((value, key) => {
       const existing = params[key];
@@ -634,7 +692,7 @@ export class HttpClient implements HttpClientContract {
 
     const nowSeconds = Math.floor(Date.now() / 1000);
 
-    if (parsed > nowSeconds + 1) {
+    if (parsed >= 1_000_000_000) {
       return Math.max(0, (parsed - nowSeconds) * 1000);
     }
 
@@ -660,13 +718,13 @@ export class HttpClient implements HttpClientContract {
     };
   }
 
-  private applyServerRateLimitHints(
+  private async applyServerRateLimitHints(
     url: string,
     headers: Headers | Record<string, unknown> | undefined,
     statusCode?: number,
     eventContext?: RequestEventContext,
     attempt?: number,
-  ): void {
+  ): Promise<void> {
     if (!headers) {
       return;
     }
@@ -706,7 +764,7 @@ export class HttpClient implements HttpClientContract {
     const cooldownUntilMs = Date.now() + waitMs;
 
     if (this.stores.rateLimit?.setCooldown) {
-      void this.stores.rateLimit.setCooldown(scope, cooldownUntilMs);
+      await this.stores.rateLimit.setCooldown(scope, cooldownUntilMs);
     } else {
       this.serverCooldowns.set(scope, cooldownUntilMs);
     }
@@ -811,6 +869,26 @@ export class HttpClient implements HttpClientContract {
       }
       await wait(waitDurationMs, signal);
     }
+  }
+
+  private async reserveRequest(
+    url: string,
+    priority: RequestPriority,
+    context: RequestEventContext,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.enforceServerCooldown(url, signal, false, context);
+    const store = this.stores.rateLimit as AdaptiveRateLimitStore | undefined;
+    if (
+      store &&
+      !(await this.enforceStoreRateLimit(
+        context.resourceKey,
+        priority,
+        signal,
+        context,
+      ))
+    )
+      await store.record(context.resourceKey, priority);
   }
 
   private async enforceStoreRateLimit(
@@ -936,6 +1014,7 @@ export class HttpClient implements HttpClientContract {
   }
 
   private async backgroundRevalidate(
+    token: symbol,
     url: string,
     hash: string,
     entry: CacheEntry<unknown>,
@@ -946,6 +1025,7 @@ export class HttpClient implements HttpClientContract {
       cacheOverrides?: CacheOverrideOptions;
     },
     tags?: Array<string>,
+    prepared?: RequestInit,
   ): Promise<void> {
     const fetchHeaders = new Headers(requestHeaders);
     if (entry.metadata.etag) {
@@ -958,8 +1038,9 @@ export class HttpClient implements HttpClientContract {
     const revalidationStartedAt = Date.now();
 
     try {
-      let revalInit: RequestInit = { headers: fetchHeaders };
-      if (this.options.requestInterceptor) {
+      await this.reserveRequest(url, 'background', eventContext);
+      let revalInit: RequestInit = { ...prepared, headers: fetchHeaders };
+      if (!prepared && this.options.requestInterceptor) {
         revalInit = await this.options.requestInterceptor(url, revalInit);
       }
 
@@ -970,7 +1051,7 @@ export class HttpClient implements HttpClientContract {
         response = await this.options.responseInterceptor(response, url);
       }
 
-      this.applyServerRateLimitHints(
+      await this.applyServerRateLimitHints(
         url,
         response.headers,
         response.status,
@@ -985,11 +1066,14 @@ export class HttpClient implements HttpClientContract {
 
       if (response.status === 304) {
         const refreshed = refreshCacheEntry(entry, response.headers);
-        const ttl = this.clampTTL(
-          calculateStoreTTL(refreshed.metadata, resolvedTTL),
+        if (this.activeRefreshes.get(hash) !== token) return;
+        await this.cacheSet(
+          hash,
+          refreshed,
+          resolvedTTL,
+          tags,
           resolvedOverrides,
         );
-        await this.cacheSet(hash, refreshed, ttl, tags);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1004,7 +1088,7 @@ export class HttpClient implements HttpClientContract {
       if (response.ok) {
         const parsedBody = await this.parseResponseBody(response);
         let data: unknown = parsedBody.data;
-        if (this.options.responseTransformer && data) {
+        if (this.options.responseTransformer && data !== undefined) {
           data = this.options.responseTransformer(data);
         }
         if (this.options.responseHandler) {
@@ -1015,18 +1099,21 @@ export class HttpClient implements HttpClientContract {
           response.headers,
           response.status,
         );
-        if (newEntry.metadata.varyHeaders && requestHeaders) {
+        if (newEntry.metadata.varyHeaders) {
           const varyFields = parseVaryHeader(newEntry.metadata.varyHeaders);
           newEntry.metadata.varyValues = captureVaryValues(
             varyFields,
-            requestHeaders,
+            Object.fromEntries(new Headers(revalInit.headers)),
           );
         }
-        const ttl = this.clampTTL(
-          calculateStoreTTL(newEntry.metadata, resolvedTTL),
+        if (this.activeRefreshes.get(hash) !== token) return;
+        await this.cacheSet(
+          hash,
+          newEntry,
+          resolvedTTL,
+          tags,
           resolvedOverrides,
         );
-        await this.cacheSet(hash, newEntry, ttl, tags);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1100,7 +1187,7 @@ export class HttpClient implements HttpClientContract {
     if (this.isHttpErrorContext(error)) {
       if (error.response.status >= 500) return true;
     }
-    if (error instanceof TypeError) return true;
+    if (error instanceof NetworkFailure) return true;
     return false;
   }
 
@@ -1321,9 +1408,15 @@ export class HttpClient implements HttpClientContract {
     > | null,
     staleEntry: CacheEntry<unknown> | undefined,
     eventContext: RequestEventContext,
+    prepared?: RequestInit,
   ): Promise<
     | { notModified: true; refreshedEntry: CacheEntry<unknown> }
-    | { notModified: false; response: Response; parsedBody: ParsedResponseBody }
+    | {
+        notModified: false;
+        response: Response;
+        parsedBody: ParsedResponseBody;
+        sentHeaders?: HeadersInit;
+      }
   > {
     const maxAttempts = retryConfig ? retryConfig.maxRetries + 1 : 1;
     let hasScheduledRetry = false;
@@ -1336,6 +1429,7 @@ export class HttpClient implements HttpClientContract {
         await this.enforceServerCooldown(url, signal, true, eventContext);
       }
 
+      let readingNetwork = false;
       try {
         let fetchInit: RequestInit = { signal };
         if ([...fetchHeaders].length > 0) {
@@ -1343,17 +1437,26 @@ export class HttpClient implements HttpClientContract {
         }
 
         // Re-run interceptor each attempt (auth tokens may refresh)
-        if (this.options.requestInterceptor) {
+        if (prepared && attempt === 1) {
+          const effective = new Headers(prepared.headers);
+          for (const key of ['if-none-match', 'if-modified-since']) {
+            const validator = fetchHeaders.get(key);
+            if (validator && staleEntry) effective.set(key, validator);
+          }
+          fetchInit = { ...prepared, headers: effective };
+        } else if (this.options.requestInterceptor) {
           fetchInit = await this.options.requestInterceptor(url, fetchInit);
         }
 
         const fetchFn = this.options.fetchFn ?? globalThis.fetch;
+        readingNetwork = true;
         let response = await fetchFn(url, fetchInit);
+        readingNetwork = false;
 
         if (this.options.responseInterceptor) {
           response = await this.options.responseInterceptor(response, url);
         }
-        this.applyServerRateLimitHints(
+        await this.applyServerRateLimitHints(
           url,
           response.headers,
           response.status,
@@ -1369,7 +1472,9 @@ export class HttpClient implements HttpClientContract {
           };
         }
 
+        readingNetwork = true;
         const parsedBody = await this.parseResponseBody(response);
+        readingNetwork = false;
 
         if (!response.ok) {
           const httpError: HttpErrorContext = {
@@ -1398,6 +1503,8 @@ export class HttpClient implements HttpClientContract {
                 retryConfig.jitter,
                 context.retryAfterMs,
               );
+              if (retryConfig.onRetry?.(context, attempt, delay) === false)
+                throw httpError;
               hasScheduledRetry = true;
               this.emitEvent({
                 ...this.eventBase(eventContext),
@@ -1407,7 +1514,7 @@ export class HttpClient implements HttpClientContract {
                 status: context.statusCode,
                 error: context.error,
               });
-              retryConfig.onRetry?.(context, attempt, delay);
+
               await wait(delay, signal);
               continue;
             }
@@ -1427,13 +1534,19 @@ export class HttpClient implements HttpClientContract {
           throw httpError;
         }
 
-        return { notModified: false, response, parsedBody };
+        return {
+          notModified: false,
+          response,
+          parsedBody,
+          sentHeaders: fetchInit.headers,
+        };
       } catch (fetchError) {
         // AbortError always propagates immediately — no retry
         if (fetchError instanceof Error && fetchError.name === 'AbortError') {
           throw fetchError;
         }
 
+        if (!readingNetwork) throw fetchError;
         // Network errors (TypeError) — may be retryable
         if (
           fetchError instanceof TypeError &&
@@ -1454,6 +1567,8 @@ export class HttpClient implements HttpClientContract {
               retryConfig.jitter,
               context.retryAfterMs,
             );
+            if (retryConfig.onRetry?.(context, attempt, delay) === false)
+              throw fetchError;
             hasScheduledRetry = true;
             this.emitEvent({
               ...this.eventBase(eventContext),
@@ -1463,7 +1578,7 @@ export class HttpClient implements HttpClientContract {
               status: context.statusCode,
               error: context.error,
             });
-            retryConfig.onRetry?.(context, attempt, delay);
+
             await wait(delay, signal);
             continue;
           }
@@ -1484,8 +1599,8 @@ export class HttpClient implements HttpClientContract {
           );
         }
 
-        // HttpErrorContext thrown from the !response.ok branch above
-        // or other non-retryable errors — propagate
+        if (fetchError instanceof TypeError)
+          throw new NetworkFailure(fetchError.message, { cause: fetchError });
         throw fetchError;
       }
       /* v8 ignore next */
@@ -1502,6 +1617,7 @@ export class HttpClient implements HttpClientContract {
    */
   async clearCache(): Promise<void> {
     if (!this.stores.cache) return;
+    this.activeRefreshes.clear();
     await this.stores.cache.clear(
       this.options.cacheScope ? `${this.options.cacheScope}:` : undefined,
     );
@@ -1514,6 +1630,7 @@ export class HttpClient implements HttpClientContract {
    */
   async invalidateByTag(tag: string): Promise<number> {
     if (!this.stores.cache) return 0;
+    this.activeRefreshes.clear();
     return this.stores.cache.invalidateByTag(this.scopeTag(tag));
   }
 
@@ -1524,6 +1641,7 @@ export class HttpClient implements HttpClientContract {
    */
   async invalidateByTags(tags: Array<string>): Promise<number> {
     if (!this.stores.cache) return 0;
+    this.activeRefreshes.clear();
     return this.stores.cache.invalidateByTags(this.scopeTags(tags));
   }
 
@@ -1537,9 +1655,13 @@ export class HttpClient implements HttpClientContract {
       cache?: PerRequestCacheOptions;
     } = {},
   ): Promise<Result> {
-    const { signal, priority = 'background', headers } = options;
+    const { signal, priority = 'background' } = options;
+    let headers =
+      options.headers && Object.fromEntries(new Headers(options.headers));
     const { endpoint, params } = this.parseUrlForHashing(url);
     const rawHash = hashRequest(endpoint, params);
+    let prepared: RequestInit | undefined;
+    let dedupeKey = rawHash;
     const cacheHash = this.scopeKey(rawHash);
     const resource = this.resolveRateLimitKey(url);
     const cacheConfig = this.resolveCacheConfig(
@@ -1594,6 +1716,7 @@ export class HttpClient implements HttpClientContract {
 
     // Track stale entry for conditional requests and stale-if-error fallback
     let staleEntry: CacheEntry<unknown> | undefined;
+    let ownedJobId: string | undefined;
     let staleCandidate: CacheEntry<unknown> | undefined;
 
     this.pendingRequestCounts.set(
@@ -1606,12 +1729,24 @@ export class HttpClient implements HttpClientContract {
       type: 'request:start',
     });
     try {
-      await this.enforceServerCooldown(url, signal, false, requestContext);
-
-      // 1. Cache — check for cached response
+      const cachedResult = this.stores.cache
+        ? await this.stores.cache.get(cacheHash)
+        : undefined;
+      // Reuse the intercepted init for the first attempt when request identity depends on it.
+      if (
+        this.options.requestInterceptor &&
+        (this.stores.dedupe ||
+          (isCacheEntry(cachedResult) && cachedResult.metadata.varyHeaders))
+      ) {
+        prepared = await this.options.requestInterceptor(url, {
+          signal,
+          ...(headers && { headers: new Headers(headers) }),
+        });
+        headers = Object.fromEntries(new Headers(prepared.headers));
+      }
+      if (this.stores.dedupe && headers && Object.keys(headers).length)
+        dedupeKey = hashRequest(rawHash, headers);
       if (this.stores.cache) {
-        const cachedResult = await this.stores.cache.get(cacheHash);
-
         if (cachedResult === undefined) {
           this.emitEvent({
             ...this.eventBase(requestContext),
@@ -1708,30 +1843,39 @@ export class HttpClient implements HttpClientContract {
                   cacheStatus: 'stale-while-revalidate',
                   status: entry.metadata.statusCode,
                 });
-                this.emitEvent({
-                  ...this.eventBase(requestContext),
-                  type: 'cache:revalidate',
-                  cacheKey: cacheHash,
-                  phase: 'scheduled',
-                  status: entry.metadata.statusCode,
-                });
-                // Serve stale immediately, revalidate in background
-                const revalidation = this.backgroundRevalidate(
-                  url,
-                  cacheHash,
-                  entry,
-                  requestContext,
-                  headers,
-                  cacheConfig,
-                  options.cache?.tags,
-                );
-                this.pendingRevalidations.push(revalidation);
-                // Cleanup resolved promises periodically
-                revalidation.finally(() => {
-                  this.pendingRevalidations = this.pendingRevalidations.filter(
-                    (p) => p !== revalidation,
+                if (!this.activeRefreshes.has(cacheHash)) {
+                  const token = Symbol();
+                  this.activeRefreshes.set(cacheHash, token);
+                  this.emitEvent({
+                    ...this.eventBase(requestContext),
+                    type: 'cache:revalidate',
+                    cacheKey: cacheHash,
+                    phase: 'scheduled',
+                    status: entry.metadata.statusCode,
+                  });
+                  // Serve stale immediately, revalidate in background
+                  const revalidation = this.backgroundRevalidate(
+                    token,
+                    url,
+                    cacheHash,
+                    entry,
+                    requestContext,
+                    headers,
+                    cacheConfig,
+                    options.cache?.tags,
+                    prepared,
                   );
-                });
+                  this.pendingRevalidations.push(revalidation);
+                  // Cleanup resolved promises periodically
+                  revalidation.finally(() => {
+                    if (this.activeRefreshes.get(cacheHash) === token)
+                      this.activeRefreshes.delete(cacheHash);
+                    this.pendingRevalidations =
+                      this.pendingRevalidations.filter(
+                        (p) => p !== revalidation,
+                      );
+                  });
+                }
                 this.emitEvent({
                   ...this.eventBase(requestContext),
                   type: 'cache:hit',
@@ -1779,12 +1923,16 @@ export class HttpClient implements HttpClientContract {
       // 2. Deduplication — check for in-progress request
       if (this.stores.dedupe) {
         const dedupeStartedAt = Date.now();
-        const existingResult = await this.stores.dedupe.waitFor(rawHash);
+        const existingResult =
+          !this.stores.dedupe.registerOrJoin &&
+          (await this.stores.dedupe.isInProgress(dedupeKey))
+            ? await waitForJob(this.stores.dedupe.waitFor(dedupeKey), signal)
+            : undefined;
         if (existingResult !== undefined) {
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:join',
-            dedupeKey: rawHash,
+            dedupeKey,
             durationMs: Date.now() - dedupeStartedAt,
           });
           this.emitRequestSuccess(requestContext);
@@ -1792,50 +1940,48 @@ export class HttpClient implements HttpClientContract {
         }
 
         if (this.stores.dedupe.registerOrJoin) {
-          const registration = await this.stores.dedupe.registerOrJoin(rawHash);
+          const registration =
+            await this.stores.dedupe.registerOrJoin(dedupeKey);
 
+          if (registration.isOwner) ownedJobId = registration.jobId;
           if (!registration.isOwner) {
             this.emitEvent({
               ...this.eventBase(requestContext),
               type: 'dedupe:join',
-              dedupeKey: rawHash,
+              dedupeKey,
             });
-            const joinedResult = await this.stores.dedupe.waitFor(rawHash);
+            const joinedResult = await waitForJob(
+              this.stores.dedupe.waitFor(dedupeKey),
+              signal,
+            );
             if (joinedResult !== undefined) {
               this.emitRequestSuccess(requestContext);
-              return joinedResult as Result;
+              return unpackJobResult(
+                joinedResult,
+                registration.jobId,
+              ) as Result;
             }
           } else {
             this.emitEvent({
               ...this.eventBase(requestContext),
               type: 'dedupe:owner',
-              dedupeKey: rawHash,
+              dedupeKey,
             });
           }
         } else {
-          await this.stores.dedupe.register(rawHash);
+          ownedJobId = await this.stores.dedupe.register(dedupeKey);
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:owner',
-            dedupeKey: rawHash,
+            dedupeKey,
           });
         }
       }
 
-      // 3. Rate limiting — check if request can proceed
-      let alreadyRecordedRateLimit = false;
-      if (this.stores.rateLimit) {
-        alreadyRecordedRateLimit = await this.enforceStoreRateLimit(
-          resource,
-          priority,
-          signal,
-          requestContext,
-        );
-      }
-
+      await this.reserveRequest(url, priority, requestContext, signal);
       // 4. Execute the actual HTTP request (with optional retry)
       // Build base headers once — conditional headers on top of user headers
-      const fetchHeaders = new Headers(headers);
+      const fetchHeaders = new Headers(options.headers);
       if (staleEntry) {
         if (staleEntry.metadata.etag) {
           fetchHeaders.set('If-None-Match', staleEntry.metadata.etag);
@@ -1856,28 +2002,26 @@ export class HttpClient implements HttpClientContract {
         retryConfig,
         staleEntry,
         requestContext,
+        prepared,
       );
 
       // Handle 304 Not Modified
       if (fetchResult.notModified) {
         const { refreshedEntry } = fetchResult;
-        const ttl = this.clampTTL(
-          calculateStoreTTL(refreshedEntry.metadata, cacheConfig.cacheTTL),
-          cacheConfig.cacheOverrides,
-        );
 
         await this.cacheSet(
           cacheHash,
           refreshedEntry,
-          ttl,
+          cacheConfig.cacheTTL,
           options.cache?.tags,
+          cacheConfig.cacheOverrides,
         );
         emitCacheRevalidationOutcome('notModified', { status: 304 });
 
         const result = refreshedEntry.value as Result;
 
-        if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(rawHash, result);
+        if (ownedJobId !== undefined && this.stores.dedupe) {
+          await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
         }
 
         this.emitRequestSuccess(
@@ -1891,7 +2035,7 @@ export class HttpClient implements HttpClientContract {
 
       // 5. Apply response transformer if provided
       let data: unknown = parsedBody.data;
-      if (this.options.responseTransformer && data) {
+      if (this.options.responseTransformer && data !== undefined) {
         data = this.options.responseTransformer(data);
       }
 
@@ -1902,34 +2046,27 @@ export class HttpClient implements HttpClientContract {
 
       const result = data as Result;
 
-      // 7. Record the request for rate limiting
-      if (this.stores.rateLimit && !alreadyRecordedRateLimit) {
-        const rateLimit = this.stores.rateLimit as AdaptiveRateLimitStore;
-        await rateLimit.record(resource, priority);
-      }
-
       // 8. Cache the result
       if (this.stores.cache) {
-        const cc = parseCacheControl(response.headers.get('cache-control'));
-        const shouldStore =
-          !cc.noStore || cacheConfig.cacheOverrides?.ignoreNoStore;
-
-        if (shouldStore) {
-          const entry = createCacheEntry(
-            result,
-            response.headers,
-            response.status,
+        const entry = createCacheEntry(
+          result,
+          response.headers,
+          response.status,
+        );
+        if (entry.metadata.varyHeaders) {
+          const varyFields = parseVaryHeader(entry.metadata.varyHeaders);
+          entry.metadata.varyValues = captureVaryValues(
+            varyFields,
+            Object.fromEntries(new Headers(fetchResult.sentHeaders)),
           );
-          if (entry.metadata.varyHeaders && headers) {
-            const varyFields = parseVaryHeader(entry.metadata.varyHeaders);
-            entry.metadata.varyValues = captureVaryValues(varyFields, headers);
-          }
-          const ttl = this.clampTTL(
-            calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),
-            cacheConfig.cacheOverrides,
-          );
-          await this.cacheSet(cacheHash, entry, ttl, options.cache?.tags);
         }
+        await this.cacheSet(
+          cacheHash,
+          entry,
+          cacheConfig.cacheTTL,
+          options.cache?.tags,
+          cacheConfig.cacheOverrides,
+        );
       }
 
       if (staleEntry) {
@@ -1937,8 +2074,8 @@ export class HttpClient implements HttpClientContract {
       }
 
       // 9. Mark deduplication as complete
-      if (this.stores.dedupe) {
-        await this.stores.dedupe.complete(rawHash, result);
+      if (ownedJobId !== undefined && this.stores.dedupe) {
+        await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
       }
 
       this.emitRequestSuccess(requestContext, response.status);
@@ -1959,8 +2096,8 @@ export class HttpClient implements HttpClientContract {
           status: staleCandidate.metadata.statusCode,
         });
 
-        if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(rawHash, result);
+        if (ownedJobId !== undefined && this.stores.dedupe) {
+          await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
         }
 
         this.emitRequestSuccess(
@@ -1976,8 +2113,8 @@ export class HttpClient implements HttpClientContract {
       });
 
       // Mark deduplication as failed
-      if (this.stores.dedupe) {
-        await this.stores.dedupe.fail(rawHash, error as Error);
+      if (ownedJobId !== undefined && this.stores.dedupe) {
+        await this.stores.dedupe.fail(dedupeKey, error as Error, ownedJobId);
       }
 
       // Allow callers to detect aborts distinctly – do not wrap AbortError.

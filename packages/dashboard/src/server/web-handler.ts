@@ -1,18 +1,11 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, dirname, extname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  detectCacheAdapter,
-  detectDedupeAdapter,
-  detectRateLimitAdapter,
-} from '../adapters/detect.js';
-import {
-  normalizeClient,
-  validateDashboardOptions,
-  type DashboardOptions,
-} from '../config.js';
+import { validateDashboardOptions, type DashboardOptions } from '../config.js';
+import { createContext } from './clients.js';
 import type { ClientContext, MultiClientContext } from './handlers/health.js';
-import { extractParam } from './request-helpers.js';
+import { rateLimitConfig, extractParam } from './request-helpers.js';
+import { withBasePath } from './static-server.js';
 
 export type DashboardFetchHandler = (request: Request) => Promise<Response>;
 
@@ -88,7 +81,7 @@ function getIndexHtml(): string {
   return cachedIndexHtml;
 }
 
-function serveStaticWeb(pathname: string): Response {
+function serveStaticWeb(pathname: string, basePath: string): Response {
   const dir = getClientDir();
 
   /* v8 ignore start -- static file serving requires real dist/client build artifacts */
@@ -119,7 +112,7 @@ function serveStaticWeb(pathname: string): Response {
   }
   /* v8 ignore stop */
 
-  const html = getIndexHtml();
+  const html = withBasePath(getIndexHtml(), basePath);
   return new Response(html, {
     status: 200,
     headers: {
@@ -367,11 +360,12 @@ async function routeRateLimit(
       const name = extractParam(pathname, '/rate-limit/resources/:name/config');
       /* v8 ignore next -- unreachable: route pattern guarantees param presence */
       if (!name) return errorResponse('Not found', 404);
-      const body = (await request.json()) as {
-        limit: number;
-        windowMs: number;
-      };
-      await adapter.updateResourceConfig(name, body);
+      const body = rateLimitConfig.safeParse(
+        await request.json().catch(() => undefined),
+      );
+      if (!body.success)
+        return errorResponse('Invalid rate limit configuration', 400);
+      await adapter.updateResourceConfig(name, body.data);
       return jsonResponse({ updated: true });
     }
 
@@ -415,28 +409,7 @@ export function createDashboardHandler(
 ): DashboardFetchHandler {
   const opts = validateDashboardOptions(options);
 
-  const clients = new Map<string, ClientContext>();
-  for (const clientConfig of opts.clients) {
-    const normalized = normalizeClient(clientConfig);
-    clients.set(normalized.name, {
-      name: normalized.name,
-      cache: normalized.cacheStore
-        ? detectCacheAdapter(normalized.cacheStore)
-        : undefined,
-      dedup: normalized.dedupeStore
-        ? detectDedupeAdapter(normalized.dedupeStore)
-        : undefined,
-      rateLimit: normalized.rateLimitStore
-        ? detectRateLimitAdapter(normalized.rateLimitStore)
-        : undefined,
-    });
-  }
-
-  const ctx: MultiClientContext = {
-    clients,
-    pollIntervalMs: opts.pollIntervalMs,
-    readonly: opts.readonly,
-  };
+  const ctx = createContext(opts);
 
   return async (request: Request): Promise<Response> => {
     try {
@@ -459,7 +432,7 @@ export function createDashboardHandler(
       );
       if (apiResponse) return apiResponse;
 
-      return serveStaticWeb(pathname);
+      return serveStaticWeb(pathname, opts.basePath);
     } catch {
       return errorResponse('Internal server error', 500);
     }

@@ -22,8 +22,32 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
   let store: DynamoDBAdaptiveRateLimitStore;
   const defaultConfig = { limit: 200, windowMs: 3600000 };
 
+  it('applies the client default to unconfigured resources', async () => {
+    store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
+    store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });
+    expect(store.getResourceConfig('missing').limit).toBe(3);
+    expect(store.getResourceConfig('custom').limit).toBe(10);
+  });
+  it('uses the combined window after capacity shifts', async () => {
+    store.setResourceConfig('mixed', { limit: 20, windowMs: 5000 });
+    ddbMock
+      .on(QueryCommand)
+      .resolvesOnce({ Items: [] })
+      .resolvesOnce({ Items: [] })
+      .resolves({
+        Items: [
+          ...Array(19).fill({ priority: 'background' }),
+          { priority: 'user' },
+        ],
+      });
+    expect(await store.canProceed('mixed', 'user')).toBe(false);
+    expect(await store.acquire('mixed', 'user')).toBe(false);
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
   beforeEach(() => {
     ddbMock.reset();
+    ddbMock.on(GetCommand).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [], Count: 0 });
     store = new DynamoDBAdaptiveRateLimitStore({
       client: DynamoDBDocumentClient.from(new DynamoDBClient({})),
       defaultConfig,
@@ -109,7 +133,7 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       ddbMock
         .on(QueryCommand)
         .resolvesOnce({ Items: [] })
-        .resolvesOnce({ Items: [] });
+        .resolves({ Items: [] });
 
       const conditionalCancelError = new Error('Transaction cancelled');
       conditionalCancelError.name = 'TransactionCanceledException';
@@ -159,7 +183,9 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       // canProceed calls:
       // With 0 user activity and some background activity, calculator gives
       // "No user activity yet" strategy: userReserved=minUserReserved=10, backgroundMax=190
-      ddbMock.on(QueryCommand).resolvesOnce({ Count: 190 }); // background at max (190)
+      ddbMock
+        .on(QueryCommand)
+        .resolvesOnce({ Items: Array(190).fill({ priority: 'background' }) }); // background at max (190)
 
       const canProceed = await store.canProceed('test-resource', 'background');
       expect(canProceed).toBe(false);
@@ -257,7 +283,7 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       // canProceed: getCurrentUsage(user) + getCurrentUsage(background)
       ddbMock
         .on(QueryCommand)
-        .resolvesOnce({ Count: 40 }) // background at max for this config
+        .resolvesOnce({ Items: Array(40).fill({ priority: 'background' }) }) // background at max for this config
         // GSI query for oldest
         .resolvesOnce({
           Items: [
@@ -1050,27 +1076,11 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
   });
 
   describe('canProceed and acquire edge cases', () => {
-    it('should return false for user priority when userReserved is 0 (sustained inactivity)', async () => {
-      // Simulate sustained inactivity: user requests exist but are old
-      const now = Date.now();
-      const oldTimestamp = now - 10_000; // 10 seconds ago, beyond sustainedInactivityThresholdMs of 2000ms
-
-      const metrics = {
-        recentUserRequests: [oldTimestamp],
-        recentBackgroundRequests: [] as Array<number>,
-        userActivityTrend: 'none' as const,
-      };
-      (
-        store as unknown as {
-          activityMetrics: Map<string, typeof metrics>;
-        }
-      ).activityMetrics.set('inactive-resource', metrics);
-
-      (
-        store as unknown as { lastCapacityUpdate: Map<string, number> }
-      ).lastCapacityUpdate.delete('inactive-resource');
-
-      // userReserved should be 0 due to sustained zero activity
+    it('rejects user requests for a zero limit', async () => {
+      store.setResourceConfig('inactive-resource', {
+        limit: 0,
+        windowMs: 1000,
+      });
       const canProceed = await store.canProceed('inactive-resource', 'user');
       expect(canProceed).toBe(false);
     });
@@ -1098,25 +1108,10 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
     });
 
     it('should return false from acquire when limitForPriority is 0', async () => {
-      // Simulate sustained inactivity -> userReserved = 0
-      const now = Date.now();
-      const oldTimestamp = now - 10_000;
-
-      const metrics = {
-        recentUserRequests: [oldTimestamp],
-        recentBackgroundRequests: [] as Array<number>,
-        userActivityTrend: 'none' as const,
-      };
-      (
-        store as unknown as {
-          activityMetrics: Map<string, typeof metrics>;
-        }
-      ).activityMetrics.set('zero-limit-acquire', metrics);
-
-      (
-        store as unknown as { lastCapacityUpdate: Map<string, number> }
-      ).lastCapacityUpdate.delete('zero-limit-acquire');
-
+      store.setResourceConfig('zero-limit-acquire', {
+        limit: 0,
+        windowMs: 1000,
+      });
       const acquired = await store.acquire('zero-limit-acquire', 'user');
       expect(acquired).toBe(false);
     });

@@ -55,7 +55,20 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     this.initializeDatabase();
   }
 
+  async acquire(resource: string): Promise<boolean> {
+    return this.sqlite
+      .transaction(() => {
+        if (!this.hasCapacity(resource)) return false;
+        this.recordNow(resource);
+        return true;
+      })
+      .immediate();
+  }
+
   async canProceed(resource: string): Promise<boolean> {
+    return this.hasCapacity(resource);
+  }
+  private hasCapacity(resource: string): boolean {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
@@ -64,10 +77,9 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     const now = Date.now();
     const windowStart = now - config.windowMs;
 
-    await this.cleanupExpiredRequests(resource, windowStart);
+    this.cleanupExpiredRequests(resource, windowStart);
 
-    // Count current requests in window
-    const result = await this.db
+    const result = this.db
       .select({ count: count() })
       .from(rateLimitTable)
       .where(
@@ -75,22 +87,21 @@ export class SQLiteRateLimitStore implements RateLimitStore {
           eq(rateLimitTable.resource, resource),
           gte(rateLimitTable.timestamp, windowStart),
         ),
-      );
-
-    const currentCount = (result[0] as { count?: number })?.count || 0;
-    return currentCount < config.limit;
+      )
+      .get();
+    return (result?.count ?? 0) < config.limit;
   }
 
   async record(resource: string): Promise<void> {
+    return this.recordNow(resource);
+  }
+  private recordNow(resource: string): void {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
 
     const now = Date.now();
-    await this.db.insert(rateLimitTable).values({
-      resource,
-      timestamp: now,
-    });
+    this.db.insert(rateLimitTable).values({ resource, timestamp: now }).run();
   }
 
   async getStatus(resource: string): Promise<{
@@ -106,7 +117,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     const now = Date.now();
     const windowStart = now - config.windowMs;
 
-    await this.cleanupExpiredRequests(resource, windowStart);
+    this.cleanupExpiredRequests(resource, windowStart);
 
     // Count current requests in the window
     const result = await this.db
@@ -154,7 +165,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     const now = Date.now();
     const windowStart = now - config.windowMs;
 
-    await this.cleanupExpiredRequests(resource, windowStart);
+    this.cleanupExpiredRequests(resource, windowStart);
 
     // Count current requests in the window
     const countResult = await this.db
@@ -203,6 +214,10 @@ export class SQLiteRateLimitStore implements RateLimitStore {
    * Set rate limit configuration for a specific resource
    */
   setResourceConfig(resource: string, config: RateLimitConfig): void {
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      return;
+    }
     this.resourceConfigs.set(resource, config);
   }
 
@@ -346,7 +361,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     for (const { resource } of resources) {
       const config = this.resourceConfigs.get(resource) || this.defaultConfig;
       const windowStart = now - config.windowMs;
-      await this.cleanupExpiredRequests(resource, windowStart);
+      this.cleanupExpiredRequests(resource, windowStart);
     }
   }
 
@@ -369,18 +384,16 @@ export class SQLiteRateLimitStore implements RateLimitStore {
     this.close();
   }
 
-  private async cleanupExpiredRequests(
-    resource: string,
-    windowStart: number,
-  ): Promise<void> {
-    await this.db
+  private cleanupExpiredRequests(resource: string, windowStart: number): void {
+    this.db
       .delete(rateLimitTable)
       .where(
         and(
           eq(rateLimitTable.resource, resource),
           lt(rateLimitTable.timestamp, windowStart),
         ),
-      );
+      )
+      .run();
   }
 
   private initializeDatabase(): void {

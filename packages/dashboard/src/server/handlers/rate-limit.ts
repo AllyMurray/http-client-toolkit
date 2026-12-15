@@ -1,6 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { RateLimitStoreAdapter } from '../../adapters/types.js';
-import { extractParam, readJsonBody } from '../request-helpers.js';
+import {
+  rateLimitConfig,
+  extractParam,
+  readJsonBody,
+} from '../request-helpers.js';
 import { sendJson, sendError, sendNotFound } from '../response-helpers.js';
 
 export async function handleRateLimitStats(
@@ -62,8 +66,12 @@ export async function handleUpdateRateLimitConfig(
       sendNotFound(res);
       return;
     }
-    const body = await readJsonBody<{ limit: number; windowMs: number }>(req);
-    await adapter.updateResourceConfig(name, body);
+    const body = rateLimitConfig.safeParse(
+      await readJsonBody(req).catch(() => undefined),
+    );
+    if (!body.success)
+      return sendError(res, 'Invalid rate limit configuration', 400);
+    await adapter.updateResourceConfig(name, body.data);
     sendJson(res, { updated: true });
   } catch (err) {
     /* v8 ignore next -- non-Error throws are defensive */

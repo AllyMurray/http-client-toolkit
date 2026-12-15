@@ -74,16 +74,35 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     this.initializeDatabase();
   }
 
+  async acquire(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): Promise<boolean> {
+    return this.sqlite
+      .transaction(() => {
+        if (!this.hasCapacity(resource, priority)) return false;
+        this.recordNow(resource, priority);
+        return true;
+      })
+      .immediate();
+  }
+
   async canProceed(
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<boolean> {
+    return this.hasCapacity(resource, priority);
+  }
+  private hasCapacity(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): boolean {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
 
     // Load activity metrics if needed
-    await this.ensureActivityMetrics(resource);
+    this.ensureActivityMetrics(resource);
     const metrics = this.getOrCreateActivityMetrics(resource);
     const capacity = this.calculateCurrentCapacity(resource, metrics);
 
@@ -93,12 +112,18 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     }
 
     // Get current usage for each priority
-    const currentUserRequests = await this.getCurrentUsage(resource, 'user');
-    const currentBackgroundRequests = await this.getCurrentUsage(
+    const currentUserRequests = this.getCurrentUsage(resource, 'user');
+    const currentBackgroundRequests = this.getCurrentUsage(
       resource,
       'background',
     );
 
+    // Capacity can shift between priorities while earlier calls are still in the window.
+    if (
+      currentUserRequests + currentBackgroundRequests >=
+      this.getResourceLimit(resource)
+    )
+      return false;
     if (priority === 'user') {
       return currentUserRequests < capacity.userReserved;
     } else {
@@ -110,6 +135,12 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<void> {
+    return this.recordNow(resource, priority);
+  }
+  private recordNow(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): void {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
@@ -155,15 +186,12 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
       throw new Error('Rate limit store has been destroyed');
     }
 
-    await this.ensureActivityMetrics(resource);
+    this.ensureActivityMetrics(resource);
     const metrics = this.getOrCreateActivityMetrics(resource);
     const capacity = this.calculateCurrentCapacity(resource, metrics);
 
-    const currentUserUsage = await this.getCurrentUsage(resource, 'user');
-    const currentBackgroundUsage = await this.getCurrentUsage(
-      resource,
-      'background',
-    );
+    const currentUserUsage = this.getCurrentUsage(resource, 'user');
+    const currentBackgroundUsage = this.getCurrentUsage(resource, 'background');
 
     const config = this.resourceConfigs.get(resource) || this.defaultConfig;
 
@@ -222,7 +250,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     }
 
     // For background requests that are paused, check back in 30 seconds
-    await this.ensureActivityMetrics(resource);
+    this.ensureActivityMetrics(resource);
     const metrics = this.getOrCreateActivityMetrics(resource);
     const capacity = this.calculateCurrentCapacity(resource, metrics);
 
@@ -264,7 +292,15 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
    * Set rate limit configuration for a specific resource
    */
   setResourceConfig(resource: string, config: RateLimitConfig): void {
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      this.cachedCapacity.clear();
+      this.lastCapacityUpdate.clear();
+      return;
+    }
     this.resourceConfigs.set(resource, config);
+    this.cachedCapacity.delete(resource);
+    this.lastCapacityUpdate.delete(resource);
   }
 
   /**
@@ -341,7 +377,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     for (const { resource } of resources) {
       const config = this.resourceConfigs.get(resource) || this.defaultConfig;
       const windowStart = now - config.windowMs;
-      await this.cleanupExpiredRequests(resource, windowStart);
+      this.cleanupExpiredRequests(resource, windowStart);
     }
   }
 
@@ -440,7 +476,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     return this.activityMetrics.get(resource)!;
   }
 
-  private async ensureActivityMetrics(resource: string): Promise<void> {
+  private ensureActivityMetrics(resource: string): void {
     if (this.activityMetrics.has(resource)) {
       return; // Already loaded
     }
@@ -485,15 +521,12 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     this.activityMetrics.set(resource, metrics);
   }
 
-  private async getCurrentUsage(
-    resource: string,
-    priority: RequestPriority,
-  ): Promise<number> {
+  private getCurrentUsage(resource: string, priority: RequestPriority): number {
     const config = this.resourceConfigs.get(resource) || this.defaultConfig;
     const now = Date.now();
     const windowStart = now - config.windowMs;
 
-    await this.cleanupExpiredRequests(resource, windowStart);
+    this.cleanupExpiredRequests(resource, windowStart);
 
     // Count current requests in window for this priority using raw SQL
     const result = this.sqlite
@@ -532,18 +565,16 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     };
   }
 
-  private async cleanupExpiredRequests(
-    resource: string,
-    windowStart: number,
-  ): Promise<void> {
-    await this.db
+  private cleanupExpiredRequests(resource: string, windowStart: number): void {
+    this.db
       .delete(rateLimitTable)
       .where(
         and(
           eq(rateLimitTable.resource, resource),
           lt(rateLimitTable.timestamp, windowStart),
         ),
-      );
+      )
+      .run();
   }
 
   private initializeDatabase(): void {

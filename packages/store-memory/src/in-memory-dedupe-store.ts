@@ -4,19 +4,16 @@ import type { DedupeStore } from '@http-client-toolkit/core';
 // Simple deferred promise helper to avoid non-null assertions
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<T>((res) => {
     resolve = res;
-    reject = rej;
   });
-  return { promise, resolve, reject } as const;
+  return { promise, resolve } as const;
 }
 
 interface DedupeJob<T> {
   jobId: string;
   promise: Promise<T | undefined>;
   resolve: (value: T | undefined) => void;
-  reject: (reason: unknown) => void;
   createdAt: number;
   completed: boolean;
   result?: T;
@@ -77,15 +74,10 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
       if (job.error) {
         return undefined; // Return undefined for failed jobs instead of throwing
       }
-      return job.result ?? undefined;
+      return job.result;
     }
 
-    try {
-      return await job.promise;
-    } catch {
-      // The job promise was rejected, return undefined for failed jobs
-      return undefined;
-    }
+    return job.promise;
   }
 
   async register(hash: string): Promise<string> {
@@ -99,7 +91,13 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
   }> {
     // Check if there's already a job for this hash
     const existingJob = this.jobs.get(hash);
-    if (existingJob) {
+    if (
+      existingJob &&
+      this.jobTimeoutMs > 0 &&
+      Date.now() - existingJob.createdAt > this.jobTimeoutMs
+    )
+      this.cleanup();
+    else if (existingJob && !existingJob.completed) {
       return {
         jobId: existingJob.jobId,
         isOwner: false,
@@ -108,13 +106,12 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
 
     // Create a new job
     const jobId = randomUUID();
-    const { promise, resolve, reject } = deferred<T | undefined>();
+    const { promise, resolve } = deferred<T | undefined>();
 
     const job: DedupeJob<T> = {
       jobId,
       promise,
       resolve,
-      reject,
       createdAt: Date.now(),
       completed: false,
     };
@@ -127,21 +124,21 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
     };
   }
 
-  async complete(hash: string, value: T): Promise<void> {
+  async complete(hash: string, value: T, jobId?: string): Promise<void> {
     const job = this.jobs.get(hash);
-    if (job && !job.completed) {
+    if (job && !job.completed && (jobId === undefined || job.jobId === jobId)) {
       job.completed = true;
       job.result = value;
       job.resolve(value);
     }
   }
 
-  async fail(hash: string, error: Error): Promise<void> {
+  async fail(hash: string, error: Error, jobId?: string): Promise<void> {
     const job = this.jobs.get(hash);
-    if (job && !job.completed) {
+    if (job && !job.completed && (jobId === undefined || job.jobId === jobId)) {
       job.completed = true;
       job.error = error;
-      job.reject(error);
+      job.resolve(undefined);
     }
   }
 
@@ -252,7 +249,7 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
           job.error = new Error(
             'Job timeout: Request took too long to complete',
           );
-          job.reject(job.error);
+          job.resolve(undefined);
         }
         toDelete.push(hash);
       }
@@ -275,7 +272,7 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
         if (!job.completed) {
           job.completed = true;
           job.error = new Error('DedupeStore cleared');
-          job.reject(job.error);
+          job.resolve(undefined);
         }
       }
       this.jobs.clear();
@@ -288,7 +285,7 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
         if (!job.completed) {
           job.completed = true;
           job.error = new Error('DedupeStore cleared');
-          job.reject(job.error);
+          job.resolve(undefined);
         }
         toDelete.push(hash);
       }

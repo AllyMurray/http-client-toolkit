@@ -372,3 +372,24 @@ describe('calculateStoreTTL', () => {
     expect(calculateStoreTTL(m, 3600)).toBe(300);
   });
 });
+
+it('retains expired validators without extending freshness', () => {
+  const m = makeMetadata({
+    etag: '"v1"',
+    cacheControl: { ...makeMetadata().cacheControl, maxAge: 10 },
+  });
+  expect(calculateStoreTTL(m, 300)).toBeGreaterThan(10);
+  expect(getFreshnessStatus(m, m.storedAt + 11000)).toBe('stale');
+});
+
+it('treats an unlimited fallback TTL as fresh', () => {
+  expect(
+    getFreshnessStatus(makeMetadata({ fallbackTTL: 0, ageHeader: 100 })),
+  ).toBe('fresh');
+});
+
+it('retains ETags beyond a finite fallback without extending unlimited storage', () => {
+  const meta = makeMetadata({ etag: '"v1"' });
+  expect(calculateStoreTTL(meta, 10)).toBe(70);
+  expect(calculateStoreTTL(meta, 0)).toBe(0);
+});

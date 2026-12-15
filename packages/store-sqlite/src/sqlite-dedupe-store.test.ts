@@ -26,6 +26,34 @@ describe('SQLiteDedupeStore', () => {
     }
   });
 
+  it('polls failures from a different owner instance', async () => {
+    const peer = new SQLiteDedupeStore({
+      database: testDbPath,
+      pollIntervalMs: 5,
+    });
+    try {
+      await store.register('peer');
+      const wait = peer.waitFor('peer');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await store.fail('peer', new Error('failure'));
+      await expect(wait).resolves.toBeUndefined();
+    } finally {
+      peer.destroy();
+    }
+  });
+  it('replaces a pending job that has already timed out', async () => {
+    const jobs = new SQLiteDedupeStore({ jobTimeoutMs: 10 });
+    try {
+      const old = await jobs.register('timeout');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const next = await jobs.registerOrJoin('timeout');
+      expect(next.isOwner).toBe(true);
+      await jobs.fail('timeout', new Error('late'), old);
+      expect(await jobs.isInProgress('timeout')).toBe(true);
+    } finally {
+      jobs.destroy();
+    }
+  });
   describe('basic operations', () => {
     it('should register new jobs', async () => {
       const jobId = await store.register('test-hash');
@@ -84,6 +112,7 @@ describe('SQLiteDedupeStore', () => {
       await store.register(hash);
 
       const waiting = store.waitFor(hash);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       await store.fail(hash, new Error('failed while waiting'));
 
       await expect(waiting).resolves.toBeUndefined();
@@ -1086,4 +1115,34 @@ describe('SQLiteDedupeStore', () => {
       cleanupSpy.mockRestore();
     }
   });
+});
+
+it('cleans up completed and failed records automatically', async () => {
+  const jobs = new SQLiteDedupeStore({ jobTimeoutMs: 1, cleanupIntervalMs: 5 });
+  try {
+    await jobs.register('a');
+    await jobs.complete('a', 1);
+    await jobs.register('b');
+    await jobs.fail('b', new Error('failed'));
+    await Bun.sleep(35);
+    expect((await jobs.getStats()).totalJobs).toBe(0);
+  } finally {
+    await jobs.close();
+  }
+});
+
+it('ignores late owners after replacement', async () => {
+  const jobs = new SQLiteDedupeStore();
+  try {
+    const old = await jobs.register('key');
+    await jobs.clear();
+    const current = await jobs.register('key');
+    await jobs.complete('key', 'old', old);
+    await jobs.fail('key', new Error('old'), old);
+    expect(await jobs.isInProgress('key')).toBe(true);
+    await jobs.complete('key', 'new', current);
+    expect(await jobs.waitFor('key')).toBe('new');
+  } finally {
+    jobs.destroy();
+  }
 });

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'http';
+import { z } from 'zod';
 
 export function parseUrl(
   req: IncomingMessage,
@@ -37,7 +38,11 @@ export function extractParam(
 
   const paramIndex = patternParts.findIndex((p) => p.startsWith(':'));
   if (paramIndex === -1) return undefined;
-  return pathParts[paramIndex];
+  try {
+    return decodeURIComponent(pathParts[paramIndex]!);
+  } catch {
+    return undefined;
+  }
 }
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MB
@@ -65,3 +70,8 @@ export async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
     req.on('error', reject);
   });
 }
+
+export const rateLimitConfig = z.strictObject({
+  limit: z.number().int().nonnegative(),
+  windowMs: z.number().int().positive(),
+});

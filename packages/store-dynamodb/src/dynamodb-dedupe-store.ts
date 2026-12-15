@@ -82,6 +82,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
     try {
       const result = await this.docClient.send(
         new GetCommand({
+          ConsistentRead: true,
           TableName: this.tableName,
           Key: { pk, sk: pk },
         }),
@@ -132,13 +133,14 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
         try {
           const latest = await this.docClient.send(
             new GetCommand({
+              ConsistentRead: true,
               TableName: this.tableName,
               Key: { pk, sk: pk },
             }),
           );
 
           const latestItem = latest.Item as Record<string, unknown> | undefined;
-          if (!latestItem) {
+          if (!latestItem || latestItem['jobId'] !== item['jobId']) {
             settle(undefined);
             return;
           }
@@ -154,6 +156,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
                 new UpdateCommand({
                   TableName: this.tableName,
                   Key: { pk, sk: pk },
+                  ConditionExpression: 'jobId = :jobId AND #status = :pending',
                   UpdateExpression:
                     'SET #status = :failed, #error = :error, updatedAt = :now',
                   ExpressionAttributeNames: {
@@ -161,6 +164,8 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
                     '#error': 'error',
                   },
                   ExpressionAttributeValues: {
+                    ':jobId': item['jobId'],
+                    ':pending': 'pending',
                     ':failed': 'failed',
                     ':error': 'Job timed out',
                     ':now': Date.now(),
@@ -219,6 +224,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
                 new UpdateCommand({
                   TableName: this.tableName,
                   Key: { pk, sk: pk },
+                  ConditionExpression: 'jobId = :jobId AND #status = :pending',
                   UpdateExpression:
                     'SET #status = :failed, #error = :error, updatedAt = :now',
                   ExpressionAttributeNames: {
@@ -226,6 +232,8 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
                     '#error': 'error',
                   },
                   ExpressionAttributeValues: {
+                    ':jobId': item['jobId'],
+                    ':pending': 'pending',
                     ':failed': 'failed',
                     ':error': 'Job timed out',
                     ':now': Date.now(),
@@ -271,9 +279,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
       const candidateJobId = randomUUID();
       const now = Date.now();
       const ttl =
-        this.jobTimeoutMs > 0
-          ? Math.floor((now + this.jobTimeoutMs) / 1000)
-          : 0;
+        this.jobTimeoutMs > 0 ? Math.ceil((now + this.jobTimeoutMs) / 1000) : 0;
 
       // Conditional put: only succeed if item doesn't exist or isn't pending
       try {
@@ -292,9 +298,15 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
               ttl,
             },
             ConditionExpression:
-              'attribute_not_exists(pk) OR #status <> :pending',
+              'attribute_not_exists(pk) OR #status <> :pending' +
+              (this.jobTimeoutMs > 0 ? ' OR createdAt <= :cutoff' : ''),
             ExpressionAttributeNames: { '#status': 'status' },
-            ExpressionAttributeValues: { ':pending': 'pending' },
+            ExpressionAttributeValues: {
+              ':pending': 'pending',
+              ...(this.jobTimeoutMs > 0
+                ? { ':cutoff': now - this.jobTimeoutMs }
+                : {}),
+            },
           }),
         );
 
@@ -311,6 +323,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
           // Read the existing item to get its jobId
           const existing = await this.docClient.send(
             new GetCommand({
+              ConsistentRead: true,
               TableName: this.tableName,
               Key: { pk, sk: pk },
             }),
@@ -336,7 +349,11 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
     );
   }
 
-  async complete(hash: string, value: T | undefined): Promise<void> {
+  async complete(
+    hash: string,
+    value: T | undefined,
+    jobId?: string,
+  ): Promise<void> {
     if (this.isDestroyed) {
       throw new Error('Dedupe store has been destroyed');
     }
@@ -367,12 +384,15 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
           Key: { pk, sk: pk },
           UpdateExpression:
             'SET #status = :completed, #result = :result, updatedAt = :now',
-          ConditionExpression: 'attribute_exists(pk) AND #status = :pending',
+          ConditionExpression:
+            'attribute_exists(pk) AND #status = :pending' +
+            (jobId === undefined ? '' : ' AND jobId = :jobId'),
           ExpressionAttributeNames: {
             '#status': 'status',
             '#result': 'result',
           },
           ExpressionAttributeValues: {
+            ...(jobId === undefined ? {} : { ':jobId': jobId }),
             ':completed': 'completed',
             ':pending': 'pending',
             ':result': serializedResult,
@@ -401,7 +421,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
     }
   }
 
-  async fail(hash: string, _error: Error): Promise<void> {
+  async fail(hash: string, _error: Error, jobId?: string): Promise<void> {
     if (this.isDestroyed) {
       throw new Error('Dedupe store has been destroyed');
     }
@@ -415,6 +435,9 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
         new UpdateCommand({
           TableName: this.tableName,
           Key: { pk, sk: pk },
+          ...(jobId === undefined
+            ? {}
+            : { ConditionExpression: 'jobId = :jobId AND #status = :pending' }),
           UpdateExpression:
             'SET #status = :failed, #error = :error, updatedAt = :now',
           ExpressionAttributeNames: {
@@ -422,6 +445,9 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
             '#error': 'error',
           },
           ExpressionAttributeValues: {
+            ...(jobId === undefined
+              ? {}
+              : { ':jobId': jobId, ':pending': 'pending' }),
             ':failed': 'failed',
             ':error': 'Job failed',
             ':now': Date.now(),
@@ -430,6 +456,11 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
       );
     } catch (dynamoError: unknown) {
       throwIfDynamoTableMissing(dynamoError, this.tableName);
+      if (
+        jobId !== undefined &&
+        (dynamoError as Error)?.name === 'ConditionalCheckFailedException'
+      )
+        return;
       throw dynamoError;
     }
 
@@ -453,6 +484,7 @@ export class DynamoDBDedupeStore<T = unknown> implements DedupeStore<T> {
     try {
       result = await this.docClient.send(
         new GetCommand({
+          ConsistentRead: true,
           TableName: this.tableName,
           Key: { pk, sk: pk },
         }),

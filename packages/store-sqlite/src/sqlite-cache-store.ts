@@ -84,7 +84,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     const now = Date.now();
 
     if (item.expiresAt > 0 && now >= item.expiresAt) {
-      await this.db.delete(cacheTable).where(eq(cacheTable.hash, hash));
+      await this.delete(hash);
       return undefined;
     }
 
@@ -95,12 +95,19 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
       return JSON.parse(item.value as string);
     } catch {
       // If deserialization fails, remove the corrupted item
-      await this.db.delete(cacheTable).where(eq(cacheTable.hash, hash));
+      await this.delete(hash);
       return undefined;
     }
   }
 
   async set(hash: string, value: T, ttlSeconds: number): Promise<void> {
+    await this.writeEntry(hash, value, ttlSeconds);
+  }
+  private async writeEntry(
+    hash: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<boolean> {
     if (this.isDestroyed) {
       throw new Error('Cache store has been destroyed');
     }
@@ -127,7 +134,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     // penalised for large responses — they will simply be fetched again next
     // time.
     if (Buffer.byteLength(serializedValue, 'utf8') > this.maxEntrySizeBytes) {
-      return;
+      return false;
     }
 
     await this.db
@@ -146,6 +153,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
           createdAt: now,
         },
       });
+    return true;
   }
 
   async delete(hash: string): Promise<void> {
@@ -169,7 +177,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     const matchingEntries = await this.db
       .select({ hash: cacheTable.hash })
       .from(cacheTable)
-      .where(sql`${cacheTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${cacheTable.hash}, ${scope}) = 1`);
 
     if (matchingEntries.length > 0) {
       const hashes = matchingEntries.map((e) => e.hash);
@@ -180,7 +188,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
 
     await this.db
       .delete(cacheTable)
-      .where(sql`${cacheTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${cacheTable.hash}, ${scope}) = 1`);
   }
 
   async setWithTags(
@@ -194,7 +202,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     // Write the cache entry
-    await this.set(hash, value, ttlSeconds);
+    if (!(await this.writeEntry(hash, value, ttlSeconds))) return;
 
     // Replace tag associations within a transaction-like flow:
     // 1. Remove old tags for this hash

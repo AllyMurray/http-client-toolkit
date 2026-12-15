@@ -153,3 +153,8 @@ describe('readJsonBody', () => {
     await expect(promise).rejects.toThrow('Request body too large');
   });
 });
+
+it('decodes route parameters once after splitting the path', () => {
+  expect(extractParam('/keys/a%3Ab%2Fc%2520', '/keys/:key')).toBe('a:b/c%20');
+  expect(extractParam('/keys/%zz', '/keys/:key')).toBeUndefined();
+});

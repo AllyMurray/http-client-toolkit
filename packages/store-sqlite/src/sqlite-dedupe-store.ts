@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { DedupeStore } from '@http-client-toolkit/core';
 import Database from 'better-sqlite3';
-import { eq, lt, count, sql, and } from 'drizzle-orm';
+import { and, eq, lt, count, sql } from 'drizzle-orm';
 import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { dedupeTable } from './schema.js';
 
@@ -82,18 +82,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
       return;
     }
 
-    const now = Date.now();
-    const expiredThreshold = now - this.jobTimeoutMs;
-
-    // Delete expired pending jobs
-    await this.db
-      .delete(dedupeTable)
-      .where(
-        and(
-          eq(dedupeTable.status, 'pending'),
-          lt(dedupeTable.createdAt, expiredThreshold),
-        ),
-      );
+    await this.cleanup();
   }
 
   async waitFor(hash: string): Promise<T | undefined> {
@@ -173,7 +162,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
             .limit(1);
 
           const latestJob = latest[0];
-          if (!latestJob) {
+          if (!latestJob || latestJob.jobId !== job.jobId) {
             settle(undefined);
             return;
           }
@@ -190,7 +179,13 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
                 error: 'Job timed out',
                 updatedAt: Date.now(),
               })
-              .where(eq(dedupeTable.hash, hash));
+              .where(
+                and(
+                  eq(dedupeTable.hash, hash),
+                  eq(dedupeTable.jobId, job.jobId),
+                  eq(dedupeTable.status, 'pending'),
+                ),
+              );
             settle(undefined);
             return;
           }
@@ -234,7 +229,13 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
                   error: 'Job timed out',
                   updatedAt: Date.now(),
                 })
-                .where(eq(dedupeTable.hash, hash));
+                .where(
+                  and(
+                    eq(dedupeTable.hash, hash),
+                    eq(dedupeTable.jobId, job.jobId),
+                    eq(dedupeTable.status, 'pending'),
+                  ),
+                );
             } catch {
               // Ignore DB errors on timeout settlement.
             } finally {
@@ -273,16 +274,22 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
       (requestHash: string, createdAt: number, jobId: string) => {
         const existing = this.sqlite
           .prepare(
-            'SELECT job_id as jobId, status FROM dedupe_jobs WHERE hash = ? LIMIT 1',
+            'SELECT job_id as jobId, created_at as createdAt, status FROM dedupe_jobs WHERE hash = ? LIMIT 1',
           )
           .get(requestHash) as
           | {
               jobId: string;
+              createdAt: number;
               status: string;
             }
           | undefined;
 
-        if (existing && existing.status === 'pending') {
+        if (
+          existing &&
+          existing.status === 'pending' &&
+          (this.jobTimeoutMs <= 0 ||
+            createdAt - existing.createdAt < this.jobTimeoutMs)
+        ) {
           return {
             jobId: existing.jobId,
             isOwner: false,
@@ -312,10 +319,14 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
       },
     );
 
-    return registerTransaction(hash, now, candidateJobId);
+    return registerTransaction.immediate(hash, now, candidateJobId);
   }
 
-  async complete(hash: string, value: T | undefined): Promise<void> {
+  async complete(
+    hash: string,
+    value: T | undefined,
+    jobId?: string,
+  ): Promise<void> {
     if (this.isDestroyed) {
       throw new Error('Dedupe store has been destroyed');
     }
@@ -350,14 +361,23 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
       return;
     }
 
-    await this.db
+    const update = this.db
       .update(dedupeTable)
       .set({
         status: 'completed',
         result: serializedResult,
         updatedAt: now,
       })
-      .where(eq(dedupeTable.hash, hash));
+      .where(
+        jobId === undefined
+          ? eq(dedupeTable.hash, hash)
+          : and(
+              eq(dedupeTable.hash, hash),
+              eq(dedupeTable.jobId, jobId),
+              eq(dedupeTable.status, 'pending'),
+            ),
+      );
+    if (!update.run().changes) return;
 
     // Resolve any waiting promises in this process immediately.
     const settle = this.jobSettlers.get(hash);
@@ -366,21 +386,30 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
     }
   }
 
-  async fail(hash: string, error: Error): Promise<void> {
+  async fail(hash: string, error: Error, jobId?: string): Promise<void> {
     if (this.isDestroyed) {
       throw new Error('Dedupe store has been destroyed');
     }
 
     const now = Date.now();
 
-    await this.db
+    const update = this.db
       .update(dedupeTable)
       .set({
         status: 'failed',
         error: error.message,
         updatedAt: now,
       })
-      .where(eq(dedupeTable.hash, hash));
+      .where(
+        jobId === undefined
+          ? eq(dedupeTable.hash, hash)
+          : and(
+              eq(dedupeTable.hash, hash),
+              eq(dedupeTable.jobId, jobId),
+              eq(dedupeTable.status, 'pending'),
+            ),
+      );
+    if (!update.run().changes) return;
 
     // Resolve waiters to undefined on failure.
     const settle = this.jobSettlers.get(hash);
@@ -543,6 +572,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
    * Clean up expired jobs
    */
   async cleanup(): Promise<void> {
+    if (this.jobTimeoutMs <= 0) return;
     const now = Date.now();
     const expiredTime = now - this.jobTimeoutMs;
 
@@ -571,7 +601,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
 
     await this.db
       .delete(dedupeTable)
-      .where(sql`${dedupeTable.hash} LIKE ${scope + '%'}`);
+      .where(sql`instr(${dedupeTable.hash}, ${scope}) = 1`);
 
     for (const [hash, settle] of this.jobSettlers) {
       if (hash.startsWith(scope)) {

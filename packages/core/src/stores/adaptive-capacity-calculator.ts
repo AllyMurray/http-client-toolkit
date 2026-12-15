@@ -30,6 +30,22 @@ export class AdaptiveCapacityCalculator {
     totalLimit: number,
     activityMetrics: ActivityMetrics,
   ): DynamicCapacityResult {
+    const allocation = this.allocate(totalLimit, activityMetrics);
+    const userReserved = Math.max(
+      0,
+      Math.min(totalLimit, Math.floor(allocation.userReserved)),
+    );
+    return {
+      ...allocation,
+      userReserved,
+      backgroundMax: totalLimit - userReserved,
+    };
+  }
+
+  private allocate(
+    totalLimit: number,
+    activityMetrics: ActivityMetrics,
+  ): DynamicCapacityResult {
     const recentUserActivity = this.getRecentActivity(
       activityMetrics.recentUserRequests,
     );
@@ -110,10 +126,10 @@ export class AdaptiveCapacityCalculator {
 
       if (sustainedInactivity > this.config.sustainedInactivityThresholdMs) {
         return {
-          userReserved: 0, // No reservation - background gets everything!
-          backgroundMax: totalLimit, // Full capacity available
+          userReserved: 1, // Let the next user request restart activity tracking.
+          backgroundMax: totalLimit - 1,
           backgroundPaused: false,
-          reason: `Sustained zero activity (${Math.floor(sustainedInactivity / 60000)}+ min) - full capacity to background`,
+          reason: `Sustained zero activity (${Math.floor(sustainedInactivity / 60000)}+ min) - one slot for returning users`,
         };
       } else {
         return {

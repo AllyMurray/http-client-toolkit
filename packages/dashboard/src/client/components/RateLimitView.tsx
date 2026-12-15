@@ -2,6 +2,7 @@ import { DataTable } from './DataTable.js';
 import { EmptyState } from './EmptyState.js';
 import { StatsCard } from './StatsCard.js';
 import { api } from '../api/client.js';
+import { rateLimitCount } from '../api/rate-limit-count.js';
 import type { RateLimitResource, ClientStoreInfo } from '../api/types.js';
 import {
   useRateLimitStats,
@@ -130,12 +131,10 @@ export function RateLimitView({
           <StatsCard
             label="Rate Limited"
             value={String(
-              (stats.data.stats as Record<string, number>)
-                .rateLimitedResources ?? 0,
+              rateLimitCount(stats.data.stats.rateLimitedResources),
             )}
             variant={
-              ((stats.data.stats as Record<string, number>)
-                .rateLimitedResources ?? 0) > 0
+              rateLimitCount(stats.data.stats.rateLimitedResources) > 0
                 ? 'danger'
                 : 'success'
             }

@@ -8,12 +8,12 @@ import {
   PutCommand,
   DeleteCommand,
   ScanCommand,
-  BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { CacheStore } from '@http-client-toolkit/core';
 import {
   assertDynamoKeyPart,
   batchDeleteWithRetries,
+  batchPutWithRetries,
   queryItemsAllPages,
 } from './dynamodb-utils.js';
 import { throwIfDynamoTableMissing } from './table-missing-error.js';
@@ -103,6 +103,13 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
   }
 
   async set(hash: string, value: T, ttlSeconds: number): Promise<void> {
+    await this.writeEntry(hash, value, ttlSeconds);
+  }
+  private async writeEntry(
+    hash: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<boolean> {
     if (this.isDestroyed) {
       throw new Error('Cache store has been destroyed');
     }
@@ -135,7 +142,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     if (Buffer.byteLength(serializedValue, 'utf8') > this.maxEntrySizeBytes) {
-      return;
+      return false;
     }
 
     const pk = `CACHE#${hash}`;
@@ -157,6 +164,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throwIfDynamoTableMissing(error, this.tableName);
       throw error;
     }
+    return true;
   }
 
   async delete(hash: string): Promise<void> {
@@ -194,15 +202,12 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     // When clearing all (no scope), also delete TAG# items to prevent
     // stale tag mappings from invalidating future cache entries.
     const filterExpression = scope
-      ? 'begins_with(pk, :cachePrefix)'
+      ? 'begins_with(pk, :cachePrefix) OR (begins_with(pk, :tagPrefix) AND begins_with(sk, :cachePrefix))'
       : 'begins_with(pk, :cachePrefix) OR begins_with(pk, :tagPrefix)';
     const expressionValues: Record<string, string> = {
       ':cachePrefix': cachePrefix,
     };
-    if (!scope) {
-      expressionValues[':tagPrefix'] = 'TAG#';
-    }
-
+    expressionValues[':tagPrefix'] = 'TAG#';
     let lastEvaluatedKey: Record<string, unknown> | undefined;
 
     do {
@@ -248,7 +253,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     tags: Array<string>,
   ): Promise<void> {
     // Write the cache entry using existing set() logic
-    await this.set(hash, value, ttlSeconds);
+    if (!(await this.writeEntry(hash, value, ttlSeconds))) return;
 
     // Remove any existing tag mappings for this hash before writing new ones
     // to prevent stale tags from persisting across updates.
@@ -268,31 +273,16 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     // Batch write tag items: TAG#{tag} -> CACHE#{hash}
-    const tagItems = tags.map((tag) => ({
-      PutRequest: {
-        Item: {
-          pk: `TAG#${tag}`,
-          sk: `CACHE#${hash}`,
-          ttl: tagTtl,
-        },
-      },
+    const tagItems = [...new Set(tags)].map((tag) => ({
+      pk: `TAG#${tag}`,
+      sk: `CACHE#${hash}`,
+      ttl: tagTtl,
     }));
-
-    // Write in batches of 25 (DynamoDB limit)
-    for (let i = 0; i < tagItems.length; i += 25) {
-      const batch = tagItems.slice(i, i + 25);
-      try {
-        await this.docClient.send(
-          new BatchWriteCommand({
-            RequestItems: {
-              [this.tableName]: batch,
-            },
-          }),
-        );
-      } catch (error: unknown) {
-        throwIfDynamoTableMissing(error, this.tableName);
-        throw error;
-      }
+    try {
+      await batchPutWithRetries(this.docClient, this.tableName, tagItems);
+    } catch (error) {
+      throwIfDynamoTableMissing(error, this.tableName);
+      throw error;
     }
   }
 
@@ -339,6 +329,9 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throw error;
     }
 
+    await this.removeRemainingTags(
+      new Set(tagItems.map((item) => String(item['sk']))),
+    );
     return tagItems.length;
   }
 
@@ -351,7 +344,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
 
     // Collect all tag items across all tags
     const allTagItems: Array<Record<string, unknown>> = [];
-    for (const tag of tags) {
+    for (const tag of new Set(tags)) {
       try {
         const items = await queryItemsAllPages(this.docClient, {
           TableName: this.tableName,
@@ -394,6 +387,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throw error;
     }
 
+    await this.removeRemainingTags(uniqueCacheKeys);
     return uniqueCacheKeys.size;
   }
 
@@ -407,6 +401,27 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
 
   destroy(): void {
     this.close();
+  }
+
+  // One paginated pass for all affected hashes, including tags that were
+  // not part of the invalidation query.
+  private async removeRemainingTags(keys: Set<string>): Promise<void> {
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.docClient.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression: 'begins_with(pk, :tagPrefix)',
+          ExpressionAttributeValues: { ':tagPrefix': 'TAG#' },
+          ProjectionExpression: 'pk, sk',
+          ConsistentRead: true,
+          ExclusiveStartKey: cursor,
+        }),
+      );
+      const matches = (page.Items ?? []).filter((item) => keys.has(item['sk']));
+      await batchDeleteWithRetries(this.docClient, this.tableName, matches);
+      cursor = page.LastEvaluatedKey;
+    } while (cursor);
   }
 
   private async deleteTagsForHash(hash: string): Promise<void> {
