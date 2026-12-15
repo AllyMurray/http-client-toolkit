@@ -419,7 +419,15 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
   setResourceConfig(resource: string, config: RateLimitConfig): void {
     this.assertValidResource(resource);
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      this.cachedCapacity.clear();
+      this.lastCapacityUpdate.clear();
+      return;
+    }
     this.resourceConfigs.set(resource, config);
+    this.cachedCapacity.delete(resource);
+    this.lastCapacityUpdate.delete(resource);
   }
 
   getResourceConfig(resource: string): RateLimitConfig {

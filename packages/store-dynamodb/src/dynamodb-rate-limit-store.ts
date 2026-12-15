@@ -294,6 +294,10 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
   setResourceConfig(resource: string, config: RateLimitConfig): void {
     this.assertValidResource(resource);
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      return;
+    }
     this.resourceConfigs.set(resource, config);
   }
 

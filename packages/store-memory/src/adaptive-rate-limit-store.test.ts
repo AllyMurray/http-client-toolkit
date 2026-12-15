@@ -15,6 +15,12 @@ describe('AdaptiveRateLimitStore', () => {
   let store: AdaptiveRateLimitStore;
   const resource = 'test-resource';
 
+  it('applies the client default to unconfigured resources', async () => {
+    store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
+    store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });
+    expect(store.getResourceConfig('missing').limit).toBe(3);
+    expect(store.getResourceConfig('custom').limit).toBe(10);
+  });
   beforeEach(() => {
     store = new AdaptiveRateLimitStore();
     vi.useFakeTimers();

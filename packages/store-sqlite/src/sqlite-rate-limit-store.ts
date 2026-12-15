@@ -203,6 +203,10 @@ export class SQLiteRateLimitStore implements RateLimitStore {
    * Set rate limit configuration for a specific resource
    */
   setResourceConfig(resource: string, config: RateLimitConfig): void {
+    if (resource === '__default__') {
+      this.defaultConfig = config;
+      return;
+    }
     this.resourceConfigs.set(resource, config);
   }
 
