@@ -154,6 +154,12 @@ jobs:
           NODE_AUTH_TOKEN: ''
           NPM_CONFIG_PROVENANCE: true
 
+      # Changesets skips versions already on npm, including any published
+      # before a previous run failed to push its tags.
+      - name: Recover missing package tags on retry
+        if: steps.release_mode.outputs.mode == 'publish-existing'
+        run: bunx changeset git-tag
+
       - name: Push package tags atomically
         if: steps.release_mode.outputs.should_publish == 'true'
         run: |
