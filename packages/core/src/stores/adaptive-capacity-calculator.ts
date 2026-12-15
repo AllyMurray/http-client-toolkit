@@ -33,7 +33,7 @@ export class AdaptiveCapacityCalculator {
     const allocation = this.allocate(totalLimit, activityMetrics);
     const userReserved = Math.max(
       0,
-      Math.min(totalLimit, allocation.userReserved),
+      Math.min(totalLimit, Math.floor(allocation.userReserved)),
     );
     return {
       ...allocation,

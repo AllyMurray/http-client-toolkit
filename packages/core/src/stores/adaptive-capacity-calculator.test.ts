@@ -285,3 +285,18 @@ it('bounds default reservations by the actual limit', () => {
       }),
     ).toMatchObject({ userReserved: limit, backgroundMax: 0 });
 });
+
+it('allocates whole slots under dynamic scaling', () => {
+  const now = Date.now();
+  const result = new AdaptiveCapacityCalculator().calculateDynamicCapacity(
+    'x',
+    60,
+    {
+      recentUserRequests: [now, now, now],
+      recentBackgroundRequests: [],
+      userActivityTrend: 'increasing',
+    },
+  );
+  expect(result.userReserved).toBe(37);
+  expect(result.backgroundMax).toBe(23);
+});
