@@ -116,7 +116,10 @@
 
 ## 0.11.0
 
-_Failed release — superseded by 0.12.0._
+### Patch Changes
+
+- Updated dependencies [35b888d]
+  - @http-client-toolkit/core@0.11.0
 
 ## 0.10.0
 
@@ -176,12 +179,16 @@ _Failed release — superseded by 0.12.0._
 
 ## 0.2.0
 
+_This version is unavailable on npm. The next published version is 0.3.0._
+
 ### Patch Changes
 
 - Updated dependencies [d673265]
   - @http-client-toolkit/core@0.2.0
 
 ## 0.1.0
+
+_This version is unavailable on npm. The next published version is 0.3.0._
 
 ### Patch Changes
 

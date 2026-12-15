@@ -144,7 +144,9 @@
 
 ## 0.11.0
 
-_Failed release — superseded by 0.12.0._
+### Minor Changes
+
+- 35b888d: Require a client name and expose stores for dashboard integration. See 0.12.0 for migration examples.
 
 ## 0.10.0
 
@@ -204,6 +206,14 @@ _Failed release — superseded by 0.12.0._
 - d673265: Add opt-in RFC 9111 HTTP cache header support. When `respectCacheHeaders: true` is set, the client respects `Cache-Control`, `ETag`, `Last-Modified`, and `Expires` headers for freshness-based caching, conditional requests (304 Not Modified), `stale-while-revalidate`, and `stale-if-error`. All new options default to off, preserving full backward compatibility. Store backends require no changes.
 
 ## 0.1.0
+
+### Minor Changes
+
+- 0d2e538: Support atomic rate-limit acquisition.
+
+### Patch Changes
+
+- b4d2a88: Preserve response and error handling without Axios.
 
 ## 0.0.1
 
