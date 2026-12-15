@@ -8,6 +8,13 @@ describe('SQLiteCacheStore', () => {
   let store: SQLiteCacheStore;
   const testDbPath = path.join(__dirname, 'test-cache.db');
 
+  it('drops stale tag associations on read expiration', async () => {
+    await store.setWithTags('key', 1, -1, ['tag']);
+    expect(await store.get('key')).toBeUndefined();
+    await store.set('key', 2, 60);
+    expect(await store.invalidateByTag('tag')).toBe(0);
+    expect(await store.get('key')).toBe(2);
+  });
   beforeEach(() => {
     // Clean up any existing test database
     if (fs.existsSync(testDbPath)) {

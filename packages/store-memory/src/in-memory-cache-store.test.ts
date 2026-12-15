@@ -11,6 +11,13 @@ import { InMemoryCacheStore } from './in-memory-cache-store.js';
 describe('InMemoryCacheStore', () => {
   let store: InMemoryCacheStore;
 
+  it('drops stale tag associations on read expiration', async () => {
+    await store.setWithTags('key', 1, -1, ['tag']);
+    expect(await store.get('key')).toBeUndefined();
+    await store.set('key', 2, 60);
+    expect(await store.invalidateByTag('tag')).toBe(0);
+    expect(await store.get('key')).toBe(2);
+  });
   beforeEach(() => {
     store = new InMemoryCacheStore();
   });

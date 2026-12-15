@@ -62,6 +62,7 @@ export class InMemoryCacheStore<T = unknown> implements CacheStore<T> {
     if (item.expiresAt > 0 && Date.now() > item.expiresAt) {
       this.totalSize -= item.size;
       this.cache.delete(hash);
+      this.removeTagAssociations(hash);
       return undefined;
     }
 

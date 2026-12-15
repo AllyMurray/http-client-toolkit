@@ -84,7 +84,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     const now = Date.now();
 
     if (item.expiresAt > 0 && now >= item.expiresAt) {
-      await this.db.delete(cacheTable).where(eq(cacheTable.hash, hash));
+      await this.delete(hash);
       return undefined;
     }
 
@@ -95,7 +95,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
       return JSON.parse(item.value as string);
     } catch {
       // If deserialization fails, remove the corrupted item
-      await this.db.delete(cacheTable).where(eq(cacheTable.hash, hash));
+      await this.delete(hash);
       return undefined;
     }
   }
