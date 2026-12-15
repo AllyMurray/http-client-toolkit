@@ -1611,8 +1611,6 @@ export class HttpClient implements HttpClientContract {
       type: 'request:start',
     });
     try {
-      await this.enforceServerCooldown(url, signal, false, requestContext);
-
       // 1. Cache — check for cached response
       if (this.stores.cache) {
         const cachedResult = await this.stores.cache.get(cacheHash);
@@ -1833,6 +1831,7 @@ export class HttpClient implements HttpClientContract {
         }
       }
 
+      await this.enforceServerCooldown(url, signal, false, requestContext);
       // 3. Rate limiting — check if request can proceed
       let alreadyRecordedRateLimit = false;
       if (this.stores.rateLimit) {

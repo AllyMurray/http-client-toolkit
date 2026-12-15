@@ -727,6 +727,18 @@ describe('HttpClient', () => {
         await client.get(baseUrl + '?__proto__=' + value);
       expect(count).toBe(2);
     });
+    test('fresh hits bypass cooldowns', async () => {
+      const client = new HttpClient({
+        name: 'cached',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(1, {
+            headers: { 'cache-control': 'max-age=10', 'retry-after': '30' },
+          }),
+      });
+      await client.get(baseUrl);
+      expect(await client.get(baseUrl)).toBe(1);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
