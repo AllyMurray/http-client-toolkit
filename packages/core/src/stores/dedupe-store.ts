@@ -37,14 +37,14 @@ export interface DedupeStore<T = unknown> {
    * @param hash The hash key of the request
    * @param value The result of the request
    */
-  complete(hash: string, value: T): Promise<void>;
+  complete(hash: string, value: T, jobId?: string): Promise<void>;
 
   /**
    * Mark a request as failed with an error
    * @param hash The hash key of the request
    * @param error The error that occurred
    */
-  fail(hash: string, error: Error): Promise<void>;
+  fail(hash: string, error: Error, jobId?: string): Promise<void>;
 
   /**
    * Check if a request is currently in progress

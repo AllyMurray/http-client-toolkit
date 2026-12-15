@@ -124,18 +124,18 @@ export class InMemoryDedupeStore<T = unknown> implements DedupeStore<T> {
     };
   }
 
-  async complete(hash: string, value: T): Promise<void> {
+  async complete(hash: string, value: T, jobId?: string): Promise<void> {
     const job = this.jobs.get(hash);
-    if (job && !job.completed) {
+    if (job && !job.completed && (jobId === undefined || job.jobId === jobId)) {
       job.completed = true;
       job.result = value;
       job.resolve(value);
     }
   }
 
-  async fail(hash: string, error: Error): Promise<void> {
+  async fail(hash: string, error: Error, jobId?: string): Promise<void> {
     const job = this.jobs.get(hash);
-    if (job && !job.completed) {
+    if (job && !job.completed && (jobId === undefined || job.jobId === jobId)) {
       job.completed = true;
       job.error = error;
       job.resolve(undefined);

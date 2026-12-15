@@ -1639,7 +1639,7 @@ export class HttpClient implements HttpClientContract {
 
     // Track stale entry for conditional requests and stale-if-error fallback
     let staleEntry: CacheEntry<unknown> | undefined;
-    let ownsJob = false;
+    let ownedJobId: string | undefined;
     let staleCandidate: CacheEntry<unknown> | undefined;
 
     this.pendingRequestCounts.set(
@@ -1858,7 +1858,7 @@ export class HttpClient implements HttpClientContract {
           const registration =
             await this.stores.dedupe.registerOrJoin(dedupeKey);
 
-          ownsJob = registration.isOwner;
+          if (registration.isOwner) ownedJobId = registration.jobId;
           if (!registration.isOwner) {
             this.emitEvent({
               ...this.eventBase(requestContext),
@@ -1881,8 +1881,7 @@ export class HttpClient implements HttpClientContract {
             });
           }
         } else {
-          await this.stores.dedupe.register(dedupeKey);
-          ownsJob = true;
+          ownedJobId = await this.stores.dedupe.register(dedupeKey);
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:owner',
@@ -1947,8 +1946,8 @@ export class HttpClient implements HttpClientContract {
 
         const result = refreshedEntry.value as Result;
 
-        if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(dedupeKey, result);
+        if (ownedJobId !== undefined && this.stores.dedupe) {
+          await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
         }
 
         this.emitRequestSuccess(
@@ -2011,8 +2010,8 @@ export class HttpClient implements HttpClientContract {
       }
 
       // 9. Mark deduplication as complete
-      if (this.stores.dedupe) {
-        await this.stores.dedupe.complete(dedupeKey, result);
+      if (ownedJobId !== undefined && this.stores.dedupe) {
+        await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
       }
 
       this.emitRequestSuccess(requestContext, response.status);
@@ -2033,8 +2032,8 @@ export class HttpClient implements HttpClientContract {
           status: staleCandidate.metadata.statusCode,
         });
 
-        if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(dedupeKey, result);
+        if (ownedJobId !== undefined && this.stores.dedupe) {
+          await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
         }
 
         this.emitRequestSuccess(
@@ -2050,8 +2049,8 @@ export class HttpClient implements HttpClientContract {
       });
 
       // Mark deduplication as failed
-      if (ownsJob && this.stores.dedupe) {
-        await this.stores.dedupe.fail(dedupeKey, error as Error);
+      if (ownedJobId !== undefined && this.stores.dedupe) {
+        await this.stores.dedupe.fail(dedupeKey, error as Error, ownedJobId);
       }
 
       // Allow callers to detect aborts distinctly – do not wrap AbortError.

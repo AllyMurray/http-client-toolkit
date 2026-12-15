@@ -743,3 +743,19 @@ it('never joins completed or expired jobs', async () => {
     jobs.destroy();
   }
 });
+
+it('ignores late owners after replacement', async () => {
+  const jobs = new InMemoryDedupeStore();
+  try {
+    const old = await jobs.register('key');
+    await jobs.clear();
+    const current = await jobs.register('key');
+    await jobs.complete('key', 'old', old);
+    await jobs.fail('key', new Error('old'), old);
+    expect(await jobs.isInProgress('key')).toBe(true);
+    await jobs.complete('key', 'new', current);
+    expect(await jobs.waitFor('key')).toBe('new');
+  } finally {
+    jobs.destroy();
+  }
+});
