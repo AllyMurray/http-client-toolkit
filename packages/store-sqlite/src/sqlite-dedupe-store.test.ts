@@ -1087,3 +1087,17 @@ describe('SQLiteDedupeStore', () => {
     }
   });
 });
+
+it('cleans up completed and failed records automatically', async () => {
+  const jobs = new SQLiteDedupeStore({ jobTimeoutMs: 1, cleanupIntervalMs: 5 });
+  try {
+    await jobs.register('a');
+    await jobs.complete('a', 1);
+    await jobs.register('b');
+    await jobs.fail('b', new Error('failed'));
+    await Bun.sleep(35);
+    expect((await jobs.getStats()).totalJobs).toBe(0);
+  } finally {
+    await jobs.close();
+  }
+});

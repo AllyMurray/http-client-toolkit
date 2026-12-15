@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { DedupeStore } from '@http-client-toolkit/core';
 import Database from 'better-sqlite3';
-import { eq, lt, count, sql, and } from 'drizzle-orm';
+import { eq, lt, count, sql } from 'drizzle-orm';
 import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { dedupeTable } from './schema.js';
 
@@ -82,18 +82,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
       return;
     }
 
-    const now = Date.now();
-    const expiredThreshold = now - this.jobTimeoutMs;
-
-    // Delete expired pending jobs
-    await this.db
-      .delete(dedupeTable)
-      .where(
-        and(
-          eq(dedupeTable.status, 'pending'),
-          lt(dedupeTable.createdAt, expiredThreshold),
-        ),
-      );
+    await this.cleanup();
   }
 
   async waitFor(hash: string): Promise<T | undefined> {
@@ -543,6 +532,7 @@ export class SQLiteDedupeStore<T = unknown> implements DedupeStore<T> {
    * Clean up expired jobs
    */
   async cleanup(): Promise<void> {
+    if (this.jobTimeoutMs <= 0) return;
     const now = Date.now();
     const expiredTime = now - this.jobTimeoutMs;
 
