@@ -26,6 +26,12 @@ describe('AdaptiveRateLimitStore', () => {
     const acquire = () => store.acquire('race', 'user');
     expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
   });
+  it('counts both priorities against the resource limit', async () => {
+    store.setResourceConfig('mixed', { limit: 20, windowMs: 60000 });
+    for (let i = 0; i < 19; i++) await store.record('mixed', 'background');
+    expect(await store.acquire('mixed', 'user')).toBe(true);
+    expect(await store.acquire('mixed', 'user')).toBe(false);
+  });
   beforeEach(() => {
     store = new AdaptiveRateLimitStore();
     vi.useFakeTimers();
@@ -208,7 +214,7 @@ describe('AdaptiveRateLimitStore', () => {
       });
 
       // Fill up user capacity
-      for (let i = 0; i < DEFAULT_LIMIT + 1; i++) {
+      for (let i = 0; i < DEFAULT_LIMIT * 0.9; i++) {
         await noPauseStore.record(resource, 'user');
       }
 

@@ -118,6 +118,12 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
       'background',
     );
 
+    // Capacity can shift between priorities while earlier calls are still in the window.
+    if (
+      currentUserRequests + currentBackgroundRequests >=
+      this.getResourceLimit(resource)
+    )
+      return false;
     if (priority === 'user') {
       return currentUserRequests < capacity.userReserved;
     } else {

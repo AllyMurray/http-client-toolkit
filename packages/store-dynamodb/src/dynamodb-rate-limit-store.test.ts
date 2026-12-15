@@ -28,8 +28,30 @@ describe('DynamoDBRateLimitStore', () => {
     expect(store.getResourceConfig('missing').limit).toBe(3);
     expect(store.getResourceConfig('custom').limit).toBe(10);
   });
+  it('includes manual records and recounts after a concurrent reservation', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { revision: 'previous' } });
+    ddbMock
+      .on(QueryCommand)
+      .resolvesOnce({ Count: 4 })
+      .resolvesOnce({ Count: 5 });
+    ddbMock.on(TransactWriteCommand).rejects(
+      Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+    expect(await store.acquire('mixed')).toBe(false);
+    const writes = ddbMock.commandCalls(TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    expect(
+      writes[0]!.args[0].input.TransactItems?.[0]?.Put
+        ?.ExpressionAttributeValues,
+    ).toEqual({ ':seen': 'previous' });
+  });
   beforeEach(() => {
     ddbMock.reset();
+    ddbMock.on(GetCommand).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [], Count: 0 });
     store = new DynamoDBRateLimitStore({
       client: DynamoDBDocumentClient.from(new DynamoDBClient({})),
       defaultConfig,
@@ -142,7 +164,7 @@ describe('DynamoDBRateLimitStore', () => {
       );
     });
 
-    it('should return false from acquire when all slots are exhausted', async () => {
+    it('should return false from acquire when all reservation retries conflict', async () => {
       const conditionalCancelError = new Error('Transaction cancelled');
       conditionalCancelError.name = 'TransactionCanceledException';
       (

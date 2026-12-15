@@ -24,6 +24,12 @@ describe('SqliteAdaptiveRateLimitStore', () => {
     const acquire = () => store.acquire('race', 'user');
     expect(await Promise.all([acquire(), acquire()])).toEqual([true, false]);
   });
+  it('counts both priorities against the resource limit', async () => {
+    store.setResourceConfig('mixed', { limit: 20, windowMs: 60000 });
+    for (let i = 0; i < 19; i++) await store.record('mixed', 'background');
+    expect(await store.acquire('mixed', 'user')).toBe(true);
+    expect(await store.acquire('mixed', 'user')).toBe(false);
+  });
   beforeEach(() => {
     now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);

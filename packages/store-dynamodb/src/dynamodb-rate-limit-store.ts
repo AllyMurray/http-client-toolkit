@@ -21,6 +21,7 @@ import {
   assertDynamoKeyPart,
   batchDeleteWithRetries,
   isConditionalTransactionFailure,
+  reservationGuard,
   queryCountAllPages,
   queryCountUpTo,
 } from './dynamodb-utils.js';
@@ -103,37 +104,25 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
     const now = Date.now();
     const windowStart = now - config.windowMs;
-    const ttl = Math.floor((now + config.windowMs) / 1000);
+    const ttl = Math.ceil((now + config.windowMs) / 1000);
     const eventId = randomUUID();
-    const slotPrefix = `RATELIMIT_SLOT#${resource}`;
-    const startSlot = Math.floor(Math.random() * config.limit);
-
-    for (let offset = 0; offset < config.limit; offset++) {
-      const slot = (startSlot + offset) % config.limit;
-
+    for (let attempt = 0; attempt < Math.min(config.limit, 10); attempt++) {
       try {
+        const guard = await reservationGuard(
+          this.docClient,
+          this.tableName,
+          resource,
+          eventId,
+          ttl,
+        );
+        if (
+          !(await this.hasCapacityInWindow(resource, windowStart, config.limit))
+        )
+          return false;
         await this.docClient.send(
           new TransactWriteCommand({
             TransactItems: [
-              {
-                Put: {
-                  TableName: this.tableName,
-                  Item: {
-                    pk: slotPrefix,
-                    sk: `SLOT#${slot}`,
-                    timestamp: now,
-                    ttl,
-                  },
-                  ConditionExpression:
-                    'attribute_not_exists(pk) OR #timestamp < :windowStart',
-                  ExpressionAttributeNames: {
-                    '#timestamp': 'timestamp',
-                  },
-                  ExpressionAttributeValues: {
-                    ':windowStart': windowStart,
-                  },
-                },
-              },
+              guard,
               {
                 Put: {
                   TableName: this.tableName,
@@ -173,7 +162,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
     const now = Date.now();
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
-    const ttl = Math.floor((now + config.windowMs) / 1000);
+    const ttl = Math.ceil((now + config.windowMs) / 1000);
     const uuid = randomUUID();
 
     try {
@@ -264,6 +253,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
       result = await this.docClient.send(
         new QueryCommand({
           TableName: this.tableName,
+          ConsistentRead: true,
           KeyConditionExpression: 'pk = :pk AND sk >= :skStart',
           ExpressionAttributeValues: {
             ':pk': `RATELIMIT#${resource}`,
@@ -455,6 +445,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
         this.docClient,
         {
           TableName: this.tableName,
+          ConsistentRead: true,
           KeyConditionExpression: 'pk = :pk AND sk >= :skStart',
           ExpressionAttributeValues: {
             ':pk': `RATELIMIT#${resource}`,

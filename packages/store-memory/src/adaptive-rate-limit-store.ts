@@ -76,6 +76,12 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
       metrics.recentBackgroundRequests,
     );
 
+    // Capacity can shift between priorities while earlier calls are still in the window.
+    if (
+      currentUserRequests + currentBackgroundRequests >=
+      this.getResourceLimit(resource)
+    )
+      return false;
     if (priority === 'user') {
       return currentUserRequests < capacity.userReserved;
     } else {

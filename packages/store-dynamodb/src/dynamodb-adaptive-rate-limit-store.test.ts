@@ -28,8 +28,26 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
     expect(store.getResourceConfig('missing').limit).toBe(3);
     expect(store.getResourceConfig('custom').limit).toBe(10);
   });
+  it('uses the combined window after capacity shifts', async () => {
+    store.setResourceConfig('mixed', { limit: 20, windowMs: 5000 });
+    ddbMock
+      .on(QueryCommand)
+      .resolvesOnce({ Items: [] })
+      .resolvesOnce({ Items: [] })
+      .resolves({
+        Items: [
+          ...Array(19).fill({ priority: 'background' }),
+          { priority: 'user' },
+        ],
+      });
+    expect(await store.canProceed('mixed', 'user')).toBe(false);
+    expect(await store.acquire('mixed', 'user')).toBe(false);
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
   beforeEach(() => {
     ddbMock.reset();
+    ddbMock.on(GetCommand).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [], Count: 0 });
     store = new DynamoDBAdaptiveRateLimitStore({
       client: DynamoDBDocumentClient.from(new DynamoDBClient({})),
       defaultConfig,
@@ -115,7 +133,7 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       ddbMock
         .on(QueryCommand)
         .resolvesOnce({ Items: [] })
-        .resolvesOnce({ Items: [] });
+        .resolves({ Items: [] });
 
       const conditionalCancelError = new Error('Transaction cancelled');
       conditionalCancelError.name = 'TransactionCanceledException';
@@ -165,7 +183,9 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       // canProceed calls:
       // With 0 user activity and some background activity, calculator gives
       // "No user activity yet" strategy: userReserved=minUserReserved=10, backgroundMax=190
-      ddbMock.on(QueryCommand).resolvesOnce({ Count: 190 }); // background at max (190)
+      ddbMock
+        .on(QueryCommand)
+        .resolvesOnce({ Items: Array(190).fill({ priority: 'background' }) }); // background at max (190)
 
       const canProceed = await store.canProceed('test-resource', 'background');
       expect(canProceed).toBe(false);
@@ -263,7 +283,7 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
       // canProceed: getCurrentUsage(user) + getCurrentUsage(background)
       ddbMock
         .on(QueryCommand)
-        .resolvesOnce({ Count: 40 }) // background at max for this config
+        .resolvesOnce({ Items: Array(40).fill({ priority: 'background' }) }) // background at max for this config
         // GSI query for oldest
         .resolvesOnce({
           Items: [

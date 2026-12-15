@@ -1,5 +1,6 @@
 import {
   BatchWriteCommand,
+  GetCommand,
   QueryCommand,
   type DynamoDBDocumentClient,
   type QueryCommandInput,
@@ -225,4 +226,33 @@ export function assertDynamoKeyPart(
   if (Buffer.byteLength(value, 'utf8') > maxBytes) {
     throw new Error(`${label} exceeds maximum length of ${maxBytes} bytes`);
   }
+}
+
+// Read the revision before counting events. A concurrent reservation invalidates
+// the conditional write, so the caller must recount before retrying. The sort
+// key precedes TS# and is excluded from all sliding-window queries.
+export async function reservationGuard(
+  docClient: DynamoDBDocumentClient,
+  TableName: string,
+  resource: string,
+  revision: string,
+  ttl: number,
+) {
+  const Key = { pk: `RATELIMIT#${resource}`, sk: '!REVISION' };
+  const { Item } = await docClient.send(
+    new GetCommand({ TableName, Key, ConsistentRead: true }),
+  );
+  return {
+    Put: {
+      TableName,
+      Item: { ...Key, revision, ttl },
+      ...(Item
+        ? {
+            ConditionExpression: '#rev = :seen',
+            ExpressionAttributeNames: { '#rev': 'revision' },
+            ExpressionAttributeValues: { ':seen': Item.revision },
+          }
+        : { ConditionExpression: 'attribute_not_exists(pk)' }),
+    },
+  };
 }
