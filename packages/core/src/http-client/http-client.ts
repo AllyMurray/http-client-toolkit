@@ -1398,6 +1398,8 @@ export class HttpClient implements HttpClientContract {
                 retryConfig.jitter,
                 context.retryAfterMs,
               );
+              if (retryConfig.onRetry?.(context, attempt, delay) === false)
+                throw httpError;
               hasScheduledRetry = true;
               this.emitEvent({
                 ...this.eventBase(eventContext),
@@ -1407,7 +1409,7 @@ export class HttpClient implements HttpClientContract {
                 status: context.statusCode,
                 error: context.error,
               });
-              retryConfig.onRetry?.(context, attempt, delay);
+
               await wait(delay, signal);
               continue;
             }
@@ -1454,6 +1456,8 @@ export class HttpClient implements HttpClientContract {
               retryConfig.jitter,
               context.retryAfterMs,
             );
+            if (retryConfig.onRetry?.(context, attempt, delay) === false)
+              throw fetchError;
             hasScheduledRetry = true;
             this.emitEvent({
               ...this.eventBase(eventContext),
@@ -1463,7 +1467,7 @@ export class HttpClient implements HttpClientContract {
               status: context.statusCode,
               error: context.error,
             });
-            retryConfig.onRetry?.(context, attempt, delay);
+
             await wait(delay, signal);
             continue;
           }

@@ -5873,3 +5873,20 @@ test('distinguishes near and past epoch resets from durations', () => {
     spy.mockRestore();
   }
 });
+
+test('allows onRetry to cancel HTTP and network retries', async () => {
+  for (const network of [false, true]) {
+    let calls = 0;
+    const client = new HttpClient({
+      name: 'cancel',
+      retry: { onRetry: () => false },
+      fetchFn: async () => {
+        calls++;
+        if (network) throw new TypeError('offline');
+        return new Response(null, { status: 500 });
+      },
+    });
+    await expect(client.get(baseUrl)).rejects.toThrow();
+    expect(calls).toBe(1);
+  }
+});
