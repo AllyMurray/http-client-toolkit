@@ -5953,3 +5953,26 @@ test('observes cooldown write errors', async () => {
   });
   await expect(client.get(baseUrl)).rejects.toThrow('write failed');
 });
+
+test('uses separate dedupe keys for distinct credentials', async () => {
+  const keys = new Set<string>();
+  const client = new HttpClient({
+    name: 'vary',
+    dedupe: {
+      async register(hash) {
+        keys.add(hash);
+        return hash;
+      },
+      async isInProgress() {
+        return false;
+      },
+      async waitFor() {},
+      async complete() {},
+      async fail() {},
+    },
+    fetchFn: async () => Response.json(1),
+  });
+  for (const authorization of ['a', 'b'])
+    await client.get(baseUrl, { headers: { authorization } });
+  expect(keys.size).toBe(2);
+});

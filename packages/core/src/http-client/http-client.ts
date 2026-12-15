@@ -1546,6 +1546,10 @@ export class HttpClient implements HttpClientContract {
       options.headers && Object.fromEntries(new Headers(options.headers));
     const { endpoint, params } = this.parseUrlForHashing(url);
     const rawHash = hashRequest(endpoint, params);
+    let dedupeKey =
+      headers && Object.keys(headers).length
+        ? hashRequest(rawHash, headers)
+        : rawHash;
     const cacheHash = this.scopeKey(rawHash);
     const resource = this.resolveRateLimitKey(url);
     const cacheConfig = this.resolveCacheConfig(
@@ -1786,14 +1790,14 @@ export class HttpClient implements HttpClientContract {
         const dedupeStartedAt = Date.now();
         const existingResult =
           !this.stores.dedupe.registerOrJoin &&
-          (await this.stores.dedupe.isInProgress(rawHash))
-            ? await this.stores.dedupe.waitFor(rawHash)
+          (await this.stores.dedupe.isInProgress(dedupeKey))
+            ? await this.stores.dedupe.waitFor(dedupeKey)
             : undefined;
         if (existingResult !== undefined) {
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:join',
-            dedupeKey: rawHash,
+            dedupeKey,
             durationMs: Date.now() - dedupeStartedAt,
           });
           this.emitRequestSuccess(requestContext);
@@ -1801,16 +1805,17 @@ export class HttpClient implements HttpClientContract {
         }
 
         if (this.stores.dedupe.registerOrJoin) {
-          const registration = await this.stores.dedupe.registerOrJoin(rawHash);
+          const registration =
+            await this.stores.dedupe.registerOrJoin(dedupeKey);
 
           ownsJob = registration.isOwner;
           if (!registration.isOwner) {
             this.emitEvent({
               ...this.eventBase(requestContext),
               type: 'dedupe:join',
-              dedupeKey: rawHash,
+              dedupeKey,
             });
-            const joinedResult = await this.stores.dedupe.waitFor(rawHash);
+            const joinedResult = await this.stores.dedupe.waitFor(dedupeKey);
             if (joinedResult !== undefined) {
               this.emitRequestSuccess(requestContext);
               return joinedResult as Result;
@@ -1819,16 +1824,16 @@ export class HttpClient implements HttpClientContract {
             this.emitEvent({
               ...this.eventBase(requestContext),
               type: 'dedupe:owner',
-              dedupeKey: rawHash,
+              dedupeKey,
             });
           }
         } else {
-          await this.stores.dedupe.register(rawHash);
+          await this.stores.dedupe.register(dedupeKey);
           ownsJob = true;
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:owner',
-            dedupeKey: rawHash,
+            dedupeKey,
           });
         }
       }
@@ -1889,7 +1894,7 @@ export class HttpClient implements HttpClientContract {
         const result = refreshedEntry.value as Result;
 
         if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(rawHash, result);
+          await this.stores.dedupe.complete(dedupeKey, result);
         }
 
         this.emitRequestSuccess(
@@ -1950,7 +1955,7 @@ export class HttpClient implements HttpClientContract {
 
       // 9. Mark deduplication as complete
       if (this.stores.dedupe) {
-        await this.stores.dedupe.complete(rawHash, result);
+        await this.stores.dedupe.complete(dedupeKey, result);
       }
 
       this.emitRequestSuccess(requestContext, response.status);
@@ -1972,7 +1977,7 @@ export class HttpClient implements HttpClientContract {
         });
 
         if (this.stores.dedupe) {
-          await this.stores.dedupe.complete(rawHash, result);
+          await this.stores.dedupe.complete(dedupeKey, result);
         }
 
         this.emitRequestSuccess(
@@ -1989,7 +1994,7 @@ export class HttpClient implements HttpClientContract {
 
       // Mark deduplication as failed
       if (ownsJob && this.stores.dedupe) {
-        await this.stores.dedupe.fail(rawHash, error as Error);
+        await this.stores.dedupe.fail(dedupeKey, error as Error);
       }
 
       // Allow callers to detect aborts distinctly – do not wrap AbortError.
