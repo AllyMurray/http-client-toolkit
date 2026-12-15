@@ -5997,3 +5997,32 @@ test('uses separate dedupe keys for distinct credentials', async () => {
     await client.get(baseUrl, { headers: { authorization } });
   expect(keys.size).toBe(2);
 });
+
+test('aborting a joiner releases its wait without failing the owner', async () => {
+  const fail = vi.fn(async () => {});
+  const controller = new AbortController();
+  const client = new HttpClient({
+    name: 'join',
+    dedupe: {
+      async register() {
+        return 'job';
+      },
+      async isInProgress() {
+        return true;
+      },
+      async waitFor() {
+        return new Promise(() => {});
+      },
+      async complete() {},
+      fail,
+    },
+  });
+  const waiting = client.get(baseUrl, { signal: controller.signal });
+  await Bun.sleep(1);
+  controller.abort();
+  await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(
+    client.get(baseUrl, { signal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fail).not.toHaveBeenCalled();
+});

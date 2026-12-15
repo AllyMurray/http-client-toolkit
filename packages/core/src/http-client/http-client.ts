@@ -79,6 +79,24 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function waitForJob(
+  promise: Promise<unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!signal) return promise;
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export interface HttpClientStores {
   cache?: CacheStore;
   dedupe?: DedupeStore;
@@ -1823,7 +1841,7 @@ export class HttpClient implements HttpClientContract {
         const existingResult =
           !this.stores.dedupe.registerOrJoin &&
           (await this.stores.dedupe.isInProgress(dedupeKey))
-            ? await this.stores.dedupe.waitFor(dedupeKey)
+            ? await waitForJob(this.stores.dedupe.waitFor(dedupeKey), signal)
             : undefined;
         if (existingResult !== undefined) {
           this.emitEvent({
@@ -1847,7 +1865,10 @@ export class HttpClient implements HttpClientContract {
               type: 'dedupe:join',
               dedupeKey,
             });
-            const joinedResult = await this.stores.dedupe.waitFor(dedupeKey);
+            const joinedResult = await waitForJob(
+              this.stores.dedupe.waitFor(dedupeKey),
+              signal,
+            );
             if (joinedResult !== undefined) {
               this.emitRequestSuccess(requestContext);
               return joinedResult as Result;
