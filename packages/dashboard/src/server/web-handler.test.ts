@@ -50,6 +50,25 @@ describe('createDashboardHandler', () => {
     expect(status).toBe(200);
     expect(body.value).toBe('value');
   });
+  it('omits writable capabilities in read-only mode', async () => {
+    const client = new HttpClient({
+      name: 'view',
+      cache: { store: cacheStore },
+      rateLimit: { store: rateLimitStore },
+    });
+    const { body } = await fetchJson(
+      createDashboardHandler({ readonly: true, clients: [{ client }] }),
+      '/api/health',
+    );
+    expect(body.clients.view.cache.capabilities).toMatchObject({
+      canDelete: false,
+      canClear: false,
+    });
+    expect(body.clients.view.rateLimit.capabilities).toMatchObject({
+      canReset: false,
+      canUpdateConfig: false,
+    });
+  });
   beforeEach(() => {
     cacheStore = new InMemoryCacheStore();
     dedupeStore = new InMemoryDedupeStore();

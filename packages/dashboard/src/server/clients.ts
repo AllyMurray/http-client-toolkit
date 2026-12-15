@@ -11,7 +11,7 @@ export function createContext(
   const clients = new Map<string, ClientContext>();
   for (const clientConfig of opts.clients) {
     const normalized = normalizeClient(clientConfig);
-    clients.set(normalized.name, {
+    const client: ClientContext = {
       name: normalized.name,
       cache: normalized.cacheStore
         ? {
@@ -25,7 +25,18 @@ export function createContext(
       rateLimit: normalized.rateLimitStore
         ? detectRateLimitAdapter(normalized.rateLimitStore)
         : undefined,
-    });
+    };
+    if (opts.readonly) {
+      if (client.cache) {
+        client.cache.capabilities.canDelete = false;
+        client.cache.capabilities.canClear = false;
+      }
+      if (client.rateLimit) {
+        client.rateLimit.capabilities.canReset = false;
+        client.rateLimit.capabilities.canUpdateConfig = false;
+      }
+    }
+    clients.set(normalized.name, client);
   }
 
   return {
