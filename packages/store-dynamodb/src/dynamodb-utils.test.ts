@@ -8,6 +8,7 @@ import {
 import { mockClient } from 'aws-sdk-client-mock';
 import {
   batchDeleteWithRetries,
+  batchPutWithRetries,
   queryCountAllPages,
   queryCountUpTo,
   isConditionalTransactionFailure,
@@ -329,3 +330,14 @@ describe('assertDynamoKeyPart', () => {
     });
   });
 });
+
+it('reports persistent unprocessed tag writes', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const Item = { pk: 'key', sk: 'tag' };
+  ddbMock.on(BatchWriteCommand).resolves({
+    UnprocessedItems: { [TABLE_NAME]: [{ PutRequest: { Item } }] },
+  });
+  await expect(
+    batchPutWithRetries(docClient, TABLE_NAME, [Item]),
+  ).rejects.toThrow('after 9 attempts');
+}, 10000);

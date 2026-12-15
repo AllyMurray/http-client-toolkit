@@ -8,12 +8,12 @@ import {
   PutCommand,
   DeleteCommand,
   ScanCommand,
-  BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { CacheStore } from '@http-client-toolkit/core';
 import {
   assertDynamoKeyPart,
   batchDeleteWithRetries,
+  batchPutWithRetries,
   queryItemsAllPages,
 } from './dynamodb-utils.js';
 import { throwIfDynamoTableMissing } from './table-missing-error.js';
@@ -276,31 +276,16 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     // Batch write tag items: TAG#{tag} -> CACHE#{hash}
-    const tagItems = tags.map((tag) => ({
-      PutRequest: {
-        Item: {
-          pk: `TAG#${tag}`,
-          sk: `CACHE#${hash}`,
-          ttl: tagTtl,
-        },
-      },
+    const tagItems = [...new Set(tags)].map((tag) => ({
+      pk: `TAG#${tag}`,
+      sk: `CACHE#${hash}`,
+      ttl: tagTtl,
     }));
-
-    // Write in batches of 25 (DynamoDB limit)
-    for (let i = 0; i < tagItems.length; i += 25) {
-      const batch = tagItems.slice(i, i + 25);
-      try {
-        await this.docClient.send(
-          new BatchWriteCommand({
-            RequestItems: {
-              [this.tableName]: batch,
-            },
-          }),
-        );
-      } catch (error: unknown) {
-        throwIfDynamoTableMissing(error, this.tableName);
-        throw error;
-      }
+    try {
+      await batchPutWithRetries(this.docClient, this.tableName, tagItems);
+    } catch (error) {
+      throwIfDynamoTableMissing(error, this.tableName);
+      throw error;
     }
   }
 

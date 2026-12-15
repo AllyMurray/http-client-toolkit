@@ -24,6 +24,23 @@ describe('DynamoDBCacheStore', () => {
     await store.setWithTags('x', 'a'.repeat(500000), 60, ['tag']);
     expect(ddbMock.calls()).toHaveLength(0);
   });
+  it('retries only unprocessed tag writes', async () => {
+    ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(ScanCommand).resolves({});
+    const Item = { pk: 'TAG#b', sk: 'CACHE#x', ttl: 0 };
+    ddbMock
+      .on(BatchWriteCommand)
+      .resolvesOnce({
+        UnprocessedItems: { 'http-client-toolkit': [{ PutRequest: { Item } }] },
+      })
+      .resolves({});
+    await store.setWithTags('x', 'ok', 0, ['a', 'b']);
+    expect(
+      ddbMock.commandCalls(BatchWriteCommand)[1]?.args[0].input.RequestItems?.[
+        'http-client-toolkit'
+      ],
+    ).toEqual([{ PutRequest: { Item } }]);
+  });
   beforeEach(() => {
     ddbMock.reset();
     store = new DynamoDBCacheStore({

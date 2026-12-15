@@ -20,6 +20,34 @@ function getRetryDelayMs(attempt: number): number {
   return backoff + jitter;
 }
 
+export async function batchPutWithRetries(
+  docClient: DynamoDBDocumentClient,
+  tableName: string,
+  items: Array<DynamoItem>,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += 25) {
+    let pending = items.slice(i, i + 25);
+    for (let attempt = 0; pending.length; attempt++) {
+      const result = await docClient.send(
+        new BatchWriteCommand({
+          RequestItems: {
+            [tableName]: pending.map((Item) => ({ PutRequest: { Item } })),
+          },
+        }),
+      );
+      pending = (result.UnprocessedItems?.[tableName] ?? []).map(
+        (request) => request.PutRequest!.Item!,
+      );
+      if (!pending.length) break;
+      if (attempt >= MAX_BATCH_WRITE_RETRIES)
+        throw new Error(
+          `Failed to write all tags to table "${tableName}" after ${attempt + 1} attempts`,
+        );
+      await sleep(getRetryDelayMs(attempt));
+    }
+  }
+}
+
 export async function batchDeleteWithRetries(
   docClient: DynamoDBDocumentClient,
   tableName: string,
