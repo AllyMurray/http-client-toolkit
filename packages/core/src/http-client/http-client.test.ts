@@ -784,6 +784,34 @@ describe('HttpClient', () => {
       await client.get(baseUrl);
       expect(await client.get(baseUrl)).toBe(1);
     });
+    test('evicts no-store revalidations including 304 and background responses', async () => {
+      for (const background of [true, false]) {
+        let calls = 0;
+        const store = makeCacheStore();
+        const client = new HttpClient({
+          name: 'policy',
+          cache: { store },
+          fetchFn: async () =>
+            ++calls === 1
+              ? Response.json('first', {
+                  headers: {
+                    etag: '"v1"',
+                    'cache-control': background
+                      ? 'max-age=0, stale-while-revalidate=60'
+                      : 'no-cache',
+                  },
+                })
+              : new Response(null, {
+                  status: background ? 200 : 304,
+                  headers: { 'cache-control': 'no-store' },
+                }),
+        });
+        await client.get(baseUrl);
+        await client.get(baseUrl);
+        await client.flushRevalidations();
+        expect(store._store.size).toBe(0);
+      }
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {

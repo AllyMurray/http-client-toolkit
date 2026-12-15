@@ -543,10 +543,15 @@ export class HttpClient implements HttpClientContract {
     value: CacheEntry,
     ttl: number,
     tags?: Array<string>,
+    overrides?: CacheOverrideOptions,
   ): Promise<void> {
     /* v8 ignore next -- callers always gate on this.stores.cache */
     if (!this.stores.cache) return;
     const metadata = value.metadata;
+    if (metadata.cacheControl.noStore && !overrides?.ignoreNoStore) {
+      await this.stores.cache.delete(hash);
+      return;
+    }
     if (
       metadata.cacheControl.maxAge === undefined &&
       metadata.expires === undefined &&
@@ -1036,7 +1041,7 @@ export class HttpClient implements HttpClientContract {
           calculateStoreTTL(refreshed.metadata, resolvedTTL),
           resolvedOverrides,
         );
-        await this.cacheSet(hash, refreshed, ttl, tags);
+        await this.cacheSet(hash, refreshed, ttl, tags, resolvedOverrides);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1073,7 +1078,7 @@ export class HttpClient implements HttpClientContract {
           calculateStoreTTL(newEntry.metadata, resolvedTTL),
           resolvedOverrides,
         );
-        await this.cacheSet(hash, newEntry, ttl, tags);
+        await this.cacheSet(hash, newEntry, ttl, tags, resolvedOverrides);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1972,6 +1977,7 @@ export class HttpClient implements HttpClientContract {
           refreshedEntry,
           ttl,
           options.cache?.tags,
+          cacheConfig.cacheOverrides,
         );
         emitCacheRevalidationOutcome('notModified', { status: 304 });
 
@@ -2032,7 +2038,13 @@ export class HttpClient implements HttpClientContract {
             calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),
             cacheConfig.cacheOverrides,
           );
-          await this.cacheSet(cacheHash, entry, ttl, options.cache?.tags);
+          await this.cacheSet(
+            cacheHash,
+            entry,
+            ttl,
+            options.cache?.tags,
+            cacheConfig.cacheOverrides,
+          );
         }
       }
 
