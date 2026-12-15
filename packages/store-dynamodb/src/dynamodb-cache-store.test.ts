@@ -20,6 +20,10 @@ const ddbMock = mockClient(DynamoDBDocumentClient);
 describe('DynamoDBCacheStore', () => {
   let store: DynamoDBCacheStore;
 
+  it('skips tag changes for oversized writes', async () => {
+    await store.setWithTags('x', 'a'.repeat(500000), 60, ['tag']);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
   beforeEach(() => {
     ddbMock.reset();
     store = new DynamoDBCacheStore({

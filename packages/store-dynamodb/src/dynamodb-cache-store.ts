@@ -103,6 +103,13 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
   }
 
   async set(hash: string, value: T, ttlSeconds: number): Promise<void> {
+    await this.writeEntry(hash, value, ttlSeconds);
+  }
+  private async writeEntry(
+    hash: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<boolean> {
     if (this.isDestroyed) {
       throw new Error('Cache store has been destroyed');
     }
@@ -135,7 +142,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     if (Buffer.byteLength(serializedValue, 'utf8') > this.maxEntrySizeBytes) {
-      return;
+      return false;
     }
 
     const pk = `CACHE#${hash}`;
@@ -157,6 +164,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
       throwIfDynamoTableMissing(error, this.tableName);
       throw error;
     }
+    return true;
   }
 
   async delete(hash: string): Promise<void> {
@@ -248,7 +256,7 @@ export class DynamoDBCacheStore<T = unknown> implements CacheStore<T> {
     tags: Array<string>,
   ): Promise<void> {
     // Write the cache entry using existing set() logic
-    await this.set(hash, value, ttlSeconds);
+    if (!(await this.writeEntry(hash, value, ttlSeconds))) return;
 
     // Remove any existing tag mappings for this hash before writing new ones
     // to prevent stale tags from persisting across updates.

@@ -101,6 +101,13 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
   }
 
   async set(hash: string, value: T, ttlSeconds: number): Promise<void> {
+    await this.writeEntry(hash, value, ttlSeconds);
+  }
+  private async writeEntry(
+    hash: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<boolean> {
     if (this.isDestroyed) {
       throw new Error('Cache store has been destroyed');
     }
@@ -127,7 +134,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     // penalised for large responses — they will simply be fetched again next
     // time.
     if (Buffer.byteLength(serializedValue, 'utf8') > this.maxEntrySizeBytes) {
-      return;
+      return false;
     }
 
     await this.db
@@ -146,6 +153,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
           createdAt: now,
         },
       });
+    return true;
   }
 
   async delete(hash: string): Promise<void> {
@@ -194,7 +202,7 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
     }
 
     // Write the cache entry
-    await this.set(hash, value, ttlSeconds);
+    if (!(await this.writeEntry(hash, value, ttlSeconds))) return;
 
     // Replace tag associations within a transaction-like flow:
     // 1. Remove old tags for this hash

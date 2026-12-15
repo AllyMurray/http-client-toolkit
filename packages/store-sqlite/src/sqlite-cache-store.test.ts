@@ -874,3 +874,15 @@ describe('SQLiteCacheStore', () => {
     });
   });
 });
+
+it('preserves tags on oversized replacements', async () => {
+  const cache = new SQLiteCacheStore({ maxEntrySizeBytes: 5 });
+  try {
+    await cache.setWithTags('x', 'ok', 10, ['before']);
+    await cache.setWithTags('x', 'too large', 10, ['after']);
+    expect(await cache.invalidateByTag('after')).toBe(0);
+    expect(await cache.invalidateByTag('before')).toBe(1);
+  } finally {
+    await cache.close();
+  }
+});
