@@ -1,5 +1,4 @@
 import {
-  parseCacheControl,
   createCacheEntry,
   refreshCacheEntry,
   isCacheEntry,
@@ -2017,35 +2016,29 @@ export class HttpClient implements HttpClientContract {
 
       // 8. Cache the result
       if (this.stores.cache) {
-        const cc = parseCacheControl(response.headers.get('cache-control'));
-        const shouldStore =
-          !cc.noStore || cacheConfig.cacheOverrides?.ignoreNoStore;
-
-        if (shouldStore) {
-          const entry = createCacheEntry(
-            result,
-            response.headers,
-            response.status,
-          );
-          if (entry.metadata.varyHeaders) {
-            const varyFields = parseVaryHeader(entry.metadata.varyHeaders);
-            entry.metadata.varyValues = captureVaryValues(
-              varyFields,
-              Object.fromEntries(new Headers(fetchResult.sentHeaders)),
-            );
-          }
-          const ttl = this.clampTTL(
-            calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),
-            cacheConfig.cacheOverrides,
-          );
-          await this.cacheSet(
-            cacheHash,
-            entry,
-            ttl,
-            options.cache?.tags,
-            cacheConfig.cacheOverrides,
+        const entry = createCacheEntry(
+          result,
+          response.headers,
+          response.status,
+        );
+        if (entry.metadata.varyHeaders) {
+          const varyFields = parseVaryHeader(entry.metadata.varyHeaders);
+          entry.metadata.varyValues = captureVaryValues(
+            varyFields,
+            Object.fromEntries(new Headers(fetchResult.sentHeaders)),
           );
         }
+        const ttl = this.clampTTL(
+          calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),
+          cacheConfig.cacheOverrides,
+        );
+        await this.cacheSet(
+          cacheHash,
+          entry,
+          ttl,
+          options.cache?.tags,
+          cacheConfig.cacheOverrides,
+        );
       }
 
       if (staleEntry) {

@@ -812,6 +812,24 @@ describe('HttpClient', () => {
         expect(store._store.size).toBe(0);
       }
     });
+    test('a no-store replacement removes the previous stale candidate', async () => {
+      let calls = 0;
+      const store = makeCacheStore();
+      const client = new HttpClient({
+        name: 'policy',
+        cache: { store },
+        fetchFn: async () =>
+          Response.json('ok', {
+            headers: {
+              'cache-control':
+                ++calls === 1 ? 'max-age=0, stale-if-error=60' : 'no-store',
+            },
+          }),
+      });
+      await client.get(baseUrl);
+      await client.get(baseUrl);
+      expect(store._store.size).toBe(0);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
