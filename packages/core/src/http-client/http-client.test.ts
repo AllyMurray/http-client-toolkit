@@ -847,6 +847,37 @@ describe('HttpClient', () => {
       await client.get(baseUrl);
       await expect(client.get(baseUrl)).rejects.toThrow('invalid response');
     });
+    test('blocks a background refresh when capacity is exhausted', async () => {
+      const fetchFn = vi.fn(async () =>
+        Response.json(1, {
+          headers: { 'cache-control': 'max-age=0, stale-while-revalidate=60' },
+        }),
+      );
+      const client = new HttpClient({
+        name: 'quota',
+        cache: { store: makeCacheStore() },
+        rateLimit: {
+          store: {
+            async canProceed() {
+              return !fetchFn.mock.calls.length;
+            },
+            async getWaitTime() {
+              return 1000;
+            },
+            async getStatus() {
+              throw Error();
+            },
+            async record() {},
+            async reset() {},
+          },
+        },
+        fetchFn,
+      });
+      await client.get(baseUrl);
+      await client.get(baseUrl);
+      await client.flushRevalidations();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {

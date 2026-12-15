@@ -1031,6 +1031,7 @@ export class HttpClient implements HttpClientContract {
     const revalidationStartedAt = Date.now();
 
     try {
+      await this.reserveRequest(url, 'background', eventContext);
       let revalInit: RequestInit = { ...prepared, headers: fetchHeaders };
       if (!prepared && this.options.requestInterceptor) {
         revalInit = await this.options.requestInterceptor(url, revalInit);
