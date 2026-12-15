@@ -1541,7 +1541,9 @@ export class HttpClient implements HttpClientContract {
       cache?: PerRequestCacheOptions;
     } = {},
   ): Promise<Result> {
-    const { signal, priority = 'background', headers } = options;
+    const { signal, priority = 'background' } = options;
+    const headers =
+      options.headers && Object.fromEntries(new Headers(options.headers));
     const { endpoint, params } = this.parseUrlForHashing(url);
     const rawHash = hashRequest(endpoint, params);
     const cacheHash = this.scopeKey(rawHash);

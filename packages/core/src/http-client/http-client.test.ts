@@ -739,6 +739,20 @@ describe('HttpClient', () => {
       await client.get(baseUrl);
       expect(await client.get(baseUrl)).toBe(1);
     });
+    test('matches mixed-case Vary headers by value', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        fetchFn: async () =>
+          Response.json(++calls, {
+            headers: { vary: 'Accept', 'cache-control': 'max-age=60' },
+          }),
+      });
+      for (const accept of ['a', 'b'])
+        await client.get(baseUrl, { headers: { Accept: accept } });
+      expect(calls).toBe(2);
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
