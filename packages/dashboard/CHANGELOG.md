@@ -1,5 +1,46 @@
 # @http-client-toolkit/dashboard
 
+## 5.0.4
+
+### Patch Changes
+
+- 7e598e8: Return HTTP 400 for malformed rate limit settings and require an integer limit and a positive integer window.
+- 7e598e8: Show the number of rate limited SQLite resources and apply the correct warning state in both dashboard views.
+- 7e598e8: Restore the selected client and view on hash changes, including browser back and forward navigation.
+- 7e598e8: Search every page of memory and SQLite jobs when opening dashboard details.
+- 7e598e8: Decode percent-encoded identifiers once for dashboard detail and mutation requests.
+- 7e598e8: Load assets and API requests from the configured dashboard mount path with or without a trailing slash.
+- 7e598e8: Reset client-specific views on client changes and ignore outdated polling responses after navigation or refresh.
+- 7e598e8: Report read-only capabilities so the dashboard hides cache and rate limit mutations.
+- 7e598e8: Clear the selected HTTP client’s cache scope from both dashboard handlers, including when a display alias is configured.
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+  - @http-client-toolkit/core@5.0.4
+
 ## 5.0.3
 
 ### Patch Changes
