@@ -5883,3 +5883,21 @@ test('allows onRetry to cancel HTTP and network retries', async () => {
     expect(calls).toBe(1);
   }
 });
+
+test('registration errors cannot fail another job', async () => {
+  const fail = vi.fn(async () => {});
+  const client = new HttpClient({
+    name: 'test',
+    dedupe: {
+      register: async () => {
+        throw new Error('registration');
+      },
+      isInProgress: async () => false,
+      waitFor: async () => undefined,
+      complete: async () => {},
+      fail,
+    },
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow('registration');
+  expect(fail).not.toHaveBeenCalled();
+});

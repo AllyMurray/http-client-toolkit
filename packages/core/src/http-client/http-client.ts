@@ -1598,6 +1598,7 @@ export class HttpClient implements HttpClientContract {
 
     // Track stale entry for conditional requests and stale-if-error fallback
     let staleEntry: CacheEntry<unknown> | undefined;
+    let ownsJob = false;
     let staleCandidate: CacheEntry<unknown> | undefined;
 
     this.pendingRequestCounts.set(
@@ -1802,6 +1803,7 @@ export class HttpClient implements HttpClientContract {
         if (this.stores.dedupe.registerOrJoin) {
           const registration = await this.stores.dedupe.registerOrJoin(rawHash);
 
+          ownsJob = registration.isOwner;
           if (!registration.isOwner) {
             this.emitEvent({
               ...this.eventBase(requestContext),
@@ -1822,6 +1824,7 @@ export class HttpClient implements HttpClientContract {
           }
         } else {
           await this.stores.dedupe.register(rawHash);
+          ownsJob = true;
           this.emitEvent({
             ...this.eventBase(requestContext),
             type: 'dedupe:owner',
@@ -1984,7 +1987,7 @@ export class HttpClient implements HttpClientContract {
       });
 
       // Mark deduplication as failed
-      if (this.stores.dedupe) {
+      if (ownsJob && this.stores.dedupe) {
         await this.stores.dedupe.fail(rawHash, error as Error);
       }
 
