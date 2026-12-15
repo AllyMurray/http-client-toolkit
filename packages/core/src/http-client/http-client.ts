@@ -292,6 +292,7 @@ export class HttpClient implements HttpClientContract {
   public readonly name: string;
   public readonly stores: HttpClientStores;
   private serverCooldowns = new Map<string, number>();
+  private readonly activeRefreshes = new Map<string, symbol>();
   private pendingRevalidations: Array<Promise<void>> = [];
   private requestSequence = 0;
   private pendingRequestCounts = new Map<string, number>();
@@ -542,12 +543,13 @@ export class HttpClient implements HttpClientContract {
   private async cacheSet(
     hash: string,
     value: CacheEntry,
-    ttl: number,
+    fallbackTTL: number,
     tags?: Array<string>,
     overrides?: CacheOverrideOptions,
   ): Promise<void> {
     /* v8 ignore next -- callers always gate on this.stores.cache */
     if (!this.stores.cache) return;
+    this.activeRefreshes.delete(hash);
     const metadata = value.metadata;
     if (metadata.cacheControl.noStore && !overrides?.ignoreNoStore) {
       await this.stores.cache.delete(hash);
@@ -558,8 +560,12 @@ export class HttpClient implements HttpClientContract {
       metadata.expires === undefined &&
       !metadata.lastModified
     ) {
-      metadata.fallbackTTL = ttl;
+      metadata.fallbackTTL = this.clampTTL(fallbackTTL, overrides);
     }
+    const ttl = this.clampTTL(
+      calculateStoreTTL(metadata, fallbackTTL),
+      overrides,
+    );
     if (tags && tags.length > 0) {
       await this.stores.cache.setWithTags(
         hash,
@@ -1008,6 +1014,7 @@ export class HttpClient implements HttpClientContract {
   }
 
   private async backgroundRevalidate(
+    token: symbol,
     url: string,
     hash: string,
     entry: CacheEntry<unknown>,
@@ -1059,11 +1066,14 @@ export class HttpClient implements HttpClientContract {
 
       if (response.status === 304) {
         const refreshed = refreshCacheEntry(entry, response.headers);
-        const ttl = this.clampTTL(
-          calculateStoreTTL(refreshed.metadata, resolvedTTL),
+        if (this.activeRefreshes.get(hash) !== token) return;
+        await this.cacheSet(
+          hash,
+          refreshed,
+          resolvedTTL,
+          tags,
           resolvedOverrides,
         );
-        await this.cacheSet(hash, refreshed, ttl, tags, resolvedOverrides);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1096,11 +1106,14 @@ export class HttpClient implements HttpClientContract {
             Object.fromEntries(new Headers(revalInit.headers)),
           );
         }
-        const ttl = this.clampTTL(
-          calculateStoreTTL(newEntry.metadata, resolvedTTL),
+        if (this.activeRefreshes.get(hash) !== token) return;
+        await this.cacheSet(
+          hash,
+          newEntry,
+          resolvedTTL,
+          tags,
           resolvedOverrides,
         );
-        await this.cacheSet(hash, newEntry, ttl, tags, resolvedOverrides);
         this.emitEvent({
           ...this.eventBase(eventContext),
           type: 'cache:revalidate',
@@ -1604,6 +1617,7 @@ export class HttpClient implements HttpClientContract {
    */
   async clearCache(): Promise<void> {
     if (!this.stores.cache) return;
+    this.activeRefreshes.clear();
     await this.stores.cache.clear(
       this.options.cacheScope ? `${this.options.cacheScope}:` : undefined,
     );
@@ -1616,6 +1630,7 @@ export class HttpClient implements HttpClientContract {
    */
   async invalidateByTag(tag: string): Promise<number> {
     if (!this.stores.cache) return 0;
+    this.activeRefreshes.clear();
     return this.stores.cache.invalidateByTag(this.scopeTag(tag));
   }
 
@@ -1626,6 +1641,7 @@ export class HttpClient implements HttpClientContract {
    */
   async invalidateByTags(tags: Array<string>): Promise<number> {
     if (!this.stores.cache) return 0;
+    this.activeRefreshes.clear();
     return this.stores.cache.invalidateByTags(this.scopeTags(tags));
   }
 
@@ -1827,31 +1843,39 @@ export class HttpClient implements HttpClientContract {
                   cacheStatus: 'stale-while-revalidate',
                   status: entry.metadata.statusCode,
                 });
-                this.emitEvent({
-                  ...this.eventBase(requestContext),
-                  type: 'cache:revalidate',
-                  cacheKey: cacheHash,
-                  phase: 'scheduled',
-                  status: entry.metadata.statusCode,
-                });
-                // Serve stale immediately, revalidate in background
-                const revalidation = this.backgroundRevalidate(
-                  url,
-                  cacheHash,
-                  entry,
-                  requestContext,
-                  headers,
-                  cacheConfig,
-                  options.cache?.tags,
-                  prepared,
-                );
-                this.pendingRevalidations.push(revalidation);
-                // Cleanup resolved promises periodically
-                revalidation.finally(() => {
-                  this.pendingRevalidations = this.pendingRevalidations.filter(
-                    (p) => p !== revalidation,
+                if (!this.activeRefreshes.has(cacheHash)) {
+                  const token = Symbol();
+                  this.activeRefreshes.set(cacheHash, token);
+                  this.emitEvent({
+                    ...this.eventBase(requestContext),
+                    type: 'cache:revalidate',
+                    cacheKey: cacheHash,
+                    phase: 'scheduled',
+                    status: entry.metadata.statusCode,
+                  });
+                  // Serve stale immediately, revalidate in background
+                  const revalidation = this.backgroundRevalidate(
+                    token,
+                    url,
+                    cacheHash,
+                    entry,
+                    requestContext,
+                    headers,
+                    cacheConfig,
+                    options.cache?.tags,
+                    prepared,
                   );
-                });
+                  this.pendingRevalidations.push(revalidation);
+                  // Cleanup resolved promises periodically
+                  revalidation.finally(() => {
+                    if (this.activeRefreshes.get(cacheHash) === token)
+                      this.activeRefreshes.delete(cacheHash);
+                    this.pendingRevalidations =
+                      this.pendingRevalidations.filter(
+                        (p) => p !== revalidation,
+                      );
+                  });
+                }
                 this.emitEvent({
                   ...this.eventBase(requestContext),
                   type: 'cache:hit',
@@ -1984,15 +2008,11 @@ export class HttpClient implements HttpClientContract {
       // Handle 304 Not Modified
       if (fetchResult.notModified) {
         const { refreshedEntry } = fetchResult;
-        const ttl = this.clampTTL(
-          calculateStoreTTL(refreshedEntry.metadata, cacheConfig.cacheTTL),
-          cacheConfig.cacheOverrides,
-        );
 
         await this.cacheSet(
           cacheHash,
           refreshedEntry,
-          ttl,
+          cacheConfig.cacheTTL,
           options.cache?.tags,
           cacheConfig.cacheOverrides,
         );
@@ -2040,14 +2060,10 @@ export class HttpClient implements HttpClientContract {
             Object.fromEntries(new Headers(fetchResult.sentHeaders)),
           );
         }
-        const ttl = this.clampTTL(
-          calculateStoreTTL(entry.metadata, cacheConfig.cacheTTL),
-          cacheConfig.cacheOverrides,
-        );
         await this.cacheSet(
           cacheHash,
           entry,
-          ttl,
+          cacheConfig.cacheTTL,
           options.cache?.tags,
           cacheConfig.cacheOverrides,
         );

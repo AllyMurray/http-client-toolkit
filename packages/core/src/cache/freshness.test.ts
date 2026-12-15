@@ -387,3 +387,9 @@ it('treats an unlimited fallback TTL as fresh', () => {
     getFreshnessStatus(makeMetadata({ fallbackTTL: 0, ageHeader: 100 })),
   ).toBe('fresh');
 });
+
+it('retains ETags beyond a finite fallback without extending unlimited storage', () => {
+  const meta = makeMetadata({ etag: '"v1"' });
+  expect(calculateStoreTTL(meta, 10)).toBe(70);
+  expect(calculateStoreTTL(meta, 0)).toBe(0);
+});

@@ -162,14 +162,14 @@ export function calculateStoreTTL(
   metadata: CacheEntryMetadata,
   defaultTTL: number,
 ): number {
-  const freshness = calculateFreshnessLifetime(metadata);
-
-  // If no cache headers gave us a freshness lifetime, use the default
-  if (freshness === 0 && metadata.cacheControl.maxAge === undefined) {
-    // No explicit freshness info and heuristic returned 0.
-    // Use defaultTTL so the entry doesn't expire immediately.
-    return defaultTTL;
-  }
+  const useFallback =
+    metadata.cacheControl.maxAge === undefined &&
+    metadata.expires === undefined &&
+    !metadata.lastModified;
+  const freshness = useFallback
+    ? defaultTTL
+    : calculateFreshnessLifetime(metadata);
+  if (useFallback && defaultTTL === 0) return 0;
 
   // Add stale-serving windows so the store doesn't evict entries
   // that are still serveable under SWR or SIE.

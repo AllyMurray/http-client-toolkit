@@ -878,6 +878,39 @@ describe('HttpClient', () => {
       await client.flushRevalidations();
       expect(fetchFn).toHaveBeenCalledTimes(1);
     });
+    test('coalesces stale refreshes and discards responses after clearing', async () => {
+      for (const status of [200, 304]) {
+        const store = makeCacheStore();
+        let finish!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+        const fetchFn = vi.fn(async () =>
+          Response.json(1, {
+            headers: {
+              'cache-control': 'max-age=0, stale-while-revalidate=60',
+            },
+          }),
+        );
+        fetchFn
+          .mockImplementationOnce(fetchFn.getMockImplementation()!)
+          .mockImplementationOnce(() => pending);
+        const client = new HttpClient({
+          name: 'clear',
+          fetchFn,
+          cache: { store },
+        });
+        await client.get(baseUrl);
+        await Promise.all([client.get(baseUrl), client.get(baseUrl)]);
+        await client.clearCache();
+        finish(
+          status === 200 ? Response.json(2) : new Response(null, { status }),
+        );
+        await client.flushRevalidations();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        expect(store._store.size).toBe(0);
+      }
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
