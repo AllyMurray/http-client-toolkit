@@ -286,6 +286,8 @@ export {
   type RetryOptions,
 };
 
+class NetworkFailure extends TypeError {}
+
 export class HttpClient implements HttpClientContract {
   public readonly name: string;
   public readonly stores: HttpClientStores;
@@ -1151,7 +1153,7 @@ export class HttpClient implements HttpClientContract {
     if (this.isHttpErrorContext(error)) {
       if (error.response.status >= 500) return true;
     }
-    if (error instanceof TypeError) return true;
+    if (error instanceof NetworkFailure) return true;
     return false;
   }
 
@@ -1393,6 +1395,7 @@ export class HttpClient implements HttpClientContract {
         await this.enforceServerCooldown(url, signal, true, eventContext);
       }
 
+      let readingNetwork = false;
       try {
         let fetchInit: RequestInit = { signal };
         if ([...fetchHeaders].length > 0) {
@@ -1412,7 +1415,9 @@ export class HttpClient implements HttpClientContract {
         }
 
         const fetchFn = this.options.fetchFn ?? globalThis.fetch;
+        readingNetwork = true;
         let response = await fetchFn(url, fetchInit);
+        readingNetwork = false;
 
         if (this.options.responseInterceptor) {
           response = await this.options.responseInterceptor(response, url);
@@ -1433,7 +1438,9 @@ export class HttpClient implements HttpClientContract {
           };
         }
 
+        readingNetwork = true;
         const parsedBody = await this.parseResponseBody(response);
+        readingNetwork = false;
 
         if (!response.ok) {
           const httpError: HttpErrorContext = {
@@ -1505,6 +1512,7 @@ export class HttpClient implements HttpClientContract {
           throw fetchError;
         }
 
+        if (!readingNetwork) throw fetchError;
         // Network errors (TypeError) — may be retryable
         if (
           fetchError instanceof TypeError &&
@@ -1557,8 +1565,8 @@ export class HttpClient implements HttpClientContract {
           );
         }
 
-        // HttpErrorContext thrown from the !response.ok branch above
-        // or other non-retryable errors — propagate
+        if (fetchError instanceof TypeError)
+          throw new NetworkFailure(fetchError.message, { cause: fetchError });
         throw fetchError;
       }
       /* v8 ignore next */

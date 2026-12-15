@@ -830,6 +830,23 @@ describe('HttpClient', () => {
       await client.get(baseUrl);
       expect(store._store.size).toBe(0);
     });
+    test('stale-if-error propagates validation errors', async () => {
+      let calls = 0;
+      const client = new HttpClient({
+        name: 'test',
+        cache: { store: makeCacheStore() },
+        responseHandler: (data) => {
+          if (++calls > 1) throw new TypeError('invalid response');
+          return data;
+        },
+        fetchFn: async () =>
+          Response.json(1, {
+            headers: { 'cache-control': 'max-age=0, stale-if-error=60' },
+          }),
+      });
+      await client.get(baseUrl);
+      await expect(client.get(baseUrl)).rejects.toThrow('invalid response');
+    });
     function makeCacheStore() {
       const store = new Map<string, unknown>();
       return {
@@ -3109,7 +3126,7 @@ describe('HttpClient', () => {
       ).toBe(false);
       expect(
         client.isServerErrorOrNetworkFailure(new TypeError('fetch failed')),
-      ).toBe(true);
+      ).toBe(false);
       expect(client.isServerErrorOrNetworkFailure(new Error('other'))).toBe(
         false,
       );
