@@ -808,3 +808,14 @@ describe('InMemoryCacheStore', () => {
     });
   });
 });
+
+it('continues eviction until under budget', async () => {
+  const cache = new InMemoryCacheStore({
+    maxMemoryBytes: 150,
+    cleanupIntervalMs: 0,
+  });
+  await cache.set('a', 1, 0);
+  await cache.setWithTags('b', 'x'.repeat(1000), 0, ['huge']);
+  expect(cache.getStats().memoryUsageBytes).toBeLessThanOrEqual(150);
+  expect(await cache.invalidateByTag('huge')).toBe(0);
+});

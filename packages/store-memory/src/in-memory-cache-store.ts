@@ -137,6 +137,7 @@ export class InMemoryCacheStore<T = unknown> implements CacheStore<T> {
     tags: Array<string>,
   ): Promise<void> {
     await this.set(hash, value, ttlSeconds);
+    if (!this.cache.has(hash)) return;
 
     // Remove old tag associations for this hash
     this.removeTagAssociations(hash);
@@ -299,7 +300,6 @@ export class InMemoryCacheStore<T = unknown> implements CacheStore<T> {
     // Check item count limit
     if (this.cache.size > this.maxItems) {
       this.evictLRUItems(this.cache.size - this.maxItems);
-      return;
     }
 
     // Check memory usage limit
@@ -323,7 +323,11 @@ export class InMemoryCacheStore<T = unknown> implements CacheStore<T> {
     );
 
     // Remove the oldest entries
-    for (let i = 0; i < count && i < entries.length; i++) {
+    for (
+      let i = 0;
+      i < entries.length && (i < count || this.totalSize > this.maxMemoryBytes);
+      i++
+    ) {
       const entry = entries[i];
       if (entry) {
         const [key, item] = entry;
