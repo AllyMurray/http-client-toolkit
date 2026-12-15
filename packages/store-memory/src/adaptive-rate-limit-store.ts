@@ -77,10 +77,10 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
     if (priority === 'user') {
       metrics.recentUserRequests.push(now);
-      this.cleanupOldRequests(metrics.recentUserRequests);
+      this.cleanupOldRequests(resource, metrics.recentUserRequests);
     } else {
       metrics.recentBackgroundRequests.push(now);
-      this.cleanupOldRequests(metrics.recentBackgroundRequests);
+      this.cleanupOldRequests(resource, metrics.recentBackgroundRequests);
     }
 
     // Update activity trend
@@ -160,19 +160,20 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     }
 
     // Otherwise, wait until requests age out of the monitoring window
-    const monitoringWindow = this.capacityCalculator.config.monitoringWindowMs;
+    const { windowMs } = this.getResourceConfig(resource);
     const requests =
       priority === 'user'
         ? metrics.recentUserRequests
         : metrics.recentBackgroundRequests;
 
-    if (requests.length === 0) {
+    const active = requests.filter((t) => t > Date.now() - windowMs);
+    if (active.length === 0) {
       return 0;
     }
 
     // Wait until the oldest request falls out of the monitoring window
-    const oldestRequest = Math.min(...requests);
-    const waitTime = oldestRequest + monitoringWindow - Date.now();
+    const oldestRequest = Math.min(...active);
+    const waitTime = oldestRequest + windowMs - Date.now();
     return Math.max(0, waitTime);
   }
 
@@ -255,9 +256,13 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     return requests.filter((timestamp) => timestamp > windowStart).length;
   }
 
-  private cleanupOldRequests(requests: Array<number>): void {
+  private cleanupOldRequests(resource: string, requests: Array<number>): void {
     const cutoff =
-      Date.now() - this.capacityCalculator.config.monitoringWindowMs;
+      Date.now() -
+      Math.max(
+        this.getResourceConfig(resource).windowMs,
+        this.capacityCalculator.config.monitoringWindowMs,
+      );
     while (requests.length > 0 && requests[0]! < cutoff) {
       requests.shift();
     }

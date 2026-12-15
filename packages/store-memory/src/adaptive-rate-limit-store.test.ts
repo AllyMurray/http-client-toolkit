@@ -549,3 +549,19 @@ describe('AdaptiveRateLimitStore', () => {
     });
   });
 });
+
+it('uses the resource window for waits and long-term usage', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(2000000);
+  try {
+    const store = new AdaptiveRateLimitStore({
+      defaultConfig: { limit: 10, windowMs: 3600000 },
+    });
+    for (let i = 0; i < 5; i++) await store.record('r', 'background');
+    expect(await store.getWaitTime('r', 'background')).toBe(3600000);
+    clock.mockReturnValue(3000000);
+    await store.record('r', 'background');
+    expect((await store.getStatus('r')).remaining).toBe(4);
+  } finally {
+    clock.mockRestore();
+  }
+});
