@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import ts from '@typescript/typescript6';
+import { testBrowser } from './browser.mjs';
 
 const require = createRequire(import.meta.url);
 const manifest = require('../package.json');
@@ -69,6 +70,7 @@ try {
     stdio: 'inherit',
     env: { ...process.env, npm_config_engine_strict: 'true' },
   });
+  await testBrowser(consumer);
   const consumerRequire = createRequire(join(consumer, 'package.json'));
   const stagedCore = realpathSync(
     consumerRequire.resolve('@http-client-toolkit/core'),
