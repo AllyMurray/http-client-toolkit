@@ -79,6 +79,26 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+// A successful empty response must survive JSON-backed stores and remain
+// distinguishable from a failed wait. Bind the marker to this job only.
+function completeJob(
+  store: DedupeStore,
+  key: string,
+  jobId: string,
+  result: unknown,
+): Promise<void> {
+  const value =
+    result === undefined && store.registerOrJoin
+      ? { __emptyJob: jobId }
+      : result;
+  return store.complete(key, value, jobId);
+}
+function unpackJobResult(value: unknown, jobId: string): unknown {
+  return (value as { __emptyJob?: string } | null)?.__emptyJob === jobId
+    ? undefined
+    : value;
+}
+
 async function waitForJob(
   promise: Promise<unknown>,
   signal?: AbortSignal,
@@ -1871,7 +1891,10 @@ export class HttpClient implements HttpClientContract {
             );
             if (joinedResult !== undefined) {
               this.emitRequestSuccess(requestContext);
-              return joinedResult as Result;
+              return unpackJobResult(
+                joinedResult,
+                registration.jobId,
+              ) as Result;
             }
           } else {
             this.emitEvent({
@@ -1947,7 +1970,7 @@ export class HttpClient implements HttpClientContract {
         const result = refreshedEntry.value as Result;
 
         if (ownedJobId !== undefined && this.stores.dedupe) {
-          await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
+          await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
         }
 
         this.emitRequestSuccess(
@@ -2011,7 +2034,7 @@ export class HttpClient implements HttpClientContract {
 
       // 9. Mark deduplication as complete
       if (ownedJobId !== undefined && this.stores.dedupe) {
-        await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
+        await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
       }
 
       this.emitRequestSuccess(requestContext, response.status);
@@ -2033,7 +2056,7 @@ export class HttpClient implements HttpClientContract {
         });
 
         if (ownedJobId !== undefined && this.stores.dedupe) {
-          await this.stores.dedupe.complete(dedupeKey, result, ownedJobId);
+          await completeJob(this.stores.dedupe, dedupeKey, ownedJobId, result);
         }
 
         this.emitRequestSuccess(

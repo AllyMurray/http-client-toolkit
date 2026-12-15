@@ -6026,3 +6026,34 @@ test('aborting a joiner releases its wait without failing the owner', async () =
   ).rejects.toMatchObject({ name: 'AbortError' });
   expect(fail).not.toHaveBeenCalled();
 });
+
+test('shares successful empty responses with joiners', async () => {
+  let completed: unknown;
+  const client = new HttpClient({
+    name: 'empty',
+    dedupe: {
+      async registerOrJoin() {
+        return { jobId: 'job', isOwner: !completed };
+      },
+      async register() {
+        return 'job';
+      },
+      async waitFor() {
+        return completed;
+      },
+      async complete(_, value) {
+        completed = value;
+      },
+      async fail() {},
+      async isInProgress() {
+        return true;
+      },
+    },
+    fetchFn: async () => {
+      if (completed) throw Error('extra fetch');
+      return new Response(null, { status: 204 });
+    },
+  });
+  await client.get(baseUrl);
+  expect(await client.get(baseUrl)).toBeUndefined();
+});
