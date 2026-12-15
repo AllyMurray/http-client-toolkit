@@ -160,7 +160,7 @@ describe('AdaptiveRateLimitStore', () => {
       expect(status.adaptive?.reason).toContain('background scale up');
     });
 
-    it('should give full capacity to background after sustained inactivity', async () => {
+    it('should keep one slot for returning users after sustained inactivity', async () => {
       // Simulate sustained inactivity (no recent requests)
       // But record old request to avoid completely empty state
       setSystemTime(new Date('2023-01-01T10:00:00Z')); // 2 hours ago
@@ -173,9 +173,9 @@ describe('AdaptiveRateLimitStore', () => {
 
       const status = await store.getStatus(resource);
 
-      expect(status.adaptive?.userReserved).toBe(0);
-      expect(status.adaptive?.backgroundMax).toBe(DEFAULT_LIMIT);
-      expect(status.adaptive?.reason).toContain('full capacity to background');
+      expect(status.adaptive?.userReserved).toBe(1);
+      expect(status.adaptive?.backgroundMax).toBe(DEFAULT_LIMIT - 1);
+      expect(await store.acquire(resource, 'user')).toBe(true);
     });
   });
 

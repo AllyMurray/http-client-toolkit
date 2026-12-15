@@ -1056,27 +1056,11 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
   });
 
   describe('canProceed and acquire edge cases', () => {
-    it('should return false for user priority when userReserved is 0 (sustained inactivity)', async () => {
-      // Simulate sustained inactivity: user requests exist but are old
-      const now = Date.now();
-      const oldTimestamp = now - 10_000; // 10 seconds ago, beyond sustainedInactivityThresholdMs of 2000ms
-
-      const metrics = {
-        recentUserRequests: [oldTimestamp],
-        recentBackgroundRequests: [] as Array<number>,
-        userActivityTrend: 'none' as const,
-      };
-      (
-        store as unknown as {
-          activityMetrics: Map<string, typeof metrics>;
-        }
-      ).activityMetrics.set('inactive-resource', metrics);
-
-      (
-        store as unknown as { lastCapacityUpdate: Map<string, number> }
-      ).lastCapacityUpdate.delete('inactive-resource');
-
-      // userReserved should be 0 due to sustained zero activity
+    it('rejects user requests for a zero limit', async () => {
+      store.setResourceConfig('inactive-resource', {
+        limit: 0,
+        windowMs: 1000,
+      });
       const canProceed = await store.canProceed('inactive-resource', 'user');
       expect(canProceed).toBe(false);
     });
@@ -1104,25 +1088,10 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
     });
 
     it('should return false from acquire when limitForPriority is 0', async () => {
-      // Simulate sustained inactivity -> userReserved = 0
-      const now = Date.now();
-      const oldTimestamp = now - 10_000;
-
-      const metrics = {
-        recentUserRequests: [oldTimestamp],
-        recentBackgroundRequests: [] as Array<number>,
-        userActivityTrend: 'none' as const,
-      };
-      (
-        store as unknown as {
-          activityMetrics: Map<string, typeof metrics>;
-        }
-      ).activityMetrics.set('zero-limit-acquire', metrics);
-
-      (
-        store as unknown as { lastCapacityUpdate: Map<string, number> }
-      ).lastCapacityUpdate.delete('zero-limit-acquire');
-
+      store.setResourceConfig('zero-limit-acquire', {
+        limit: 0,
+        windowMs: 1000,
+      });
       const acquired = await store.acquire('zero-limit-acquire', 'user');
       expect(acquired).toBe(false);
     });

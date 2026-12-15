@@ -126,10 +126,10 @@ export class AdaptiveCapacityCalculator {
 
       if (sustainedInactivity > this.config.sustainedInactivityThresholdMs) {
         return {
-          userReserved: 0, // No reservation - background gets everything!
-          backgroundMax: totalLimit, // Full capacity available
+          userReserved: 1, // Let the next user request restart activity tracking.
+          backgroundMax: totalLimit - 1,
           backgroundPaused: false,
-          reason: `Sustained zero activity (${Math.floor(sustainedInactivity / 60000)}+ min) - full capacity to background`,
+          reason: `Sustained zero activity (${Math.floor(sustainedInactivity / 60000)}+ min) - one slot for returning users`,
         };
       } else {
         return {

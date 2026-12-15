@@ -164,7 +164,7 @@ describe('AdaptiveCapacityCalculator', () => {
     expect(result.reason).toContain('No user activity yet');
   });
 
-  it('gives full capacity to background after sustained inactivity', () => {
+  it('keeps one slot for returning users after sustained inactivity', () => {
     const calculator = new AdaptiveCapacityCalculator({
       sustainedInactivityThresholdMs: 60_000,
       monitoringWindowMs: 120_000,
@@ -176,8 +176,8 @@ describe('AdaptiveCapacityCalculator', () => {
       userActivityTrend: 'none',
     });
 
-    expect(result.userReserved).toBe(0);
-    expect(result.backgroundMax).toBe(50);
+    expect(result.userReserved).toBe(1);
+    expect(result.backgroundMax).toBe(49);
     expect(result.reason).toContain('Sustained zero activity');
   });
 

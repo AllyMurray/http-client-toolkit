@@ -153,8 +153,8 @@ describe('SqliteAdaptiveRateLimitStore', () => {
       now += 150;
 
       const status = await store.getStatus(resource);
-      expect(status.adaptive?.userReserved).toBe(0); // No user reservation
-      expect(status.adaptive?.backgroundMax).toBe(200); // Full capacity to background
+      expect(status.adaptive?.userReserved).toBe(1);
+      expect(status.adaptive?.backgroundMax).toBe(199);
       expect(status.adaptive?.backgroundPaused).toBe(false);
       expect(status.adaptive?.reason).toContain('Sustained zero activity');
     });
