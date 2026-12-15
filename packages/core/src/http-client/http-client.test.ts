@@ -1977,8 +1977,7 @@ describe('HttpClient', () => {
       const reqA = clientA.get(`${baseUrl}/pending-a`);
       const reqB = clientB.get(`${alternateBaseUrl}/pending-b`);
 
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       // Each client only sees its own resource.
       expect(clientA.getPendingRequestCount(ownerResource)).toBe(1);
@@ -2018,8 +2017,7 @@ describe('HttpClient', () => {
       const reqA = client.get(`${baseUrl}/a`);
       const reqB = client.get(`${alternateBaseUrl}/b`);
 
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(client.getPendingRequestCount(baseUrl)).toBe(1);
       expect(client.getPendingRequestCount(alternateBaseUrl)).toBe(1);
@@ -6129,4 +6127,29 @@ test('shares successful empty responses with joiners', async () => {
   });
   await client.get(baseUrl);
   expect(await client.get(baseUrl)).toBeUndefined();
+});
+
+test('counts a rejected upstream response against quota', async () => {
+  const record = vi.fn(async () => {});
+  const client = new HttpClient({
+    name: 'quota',
+    rateLimit: {
+      store: {
+        record,
+        async canProceed() {
+          return true;
+        },
+        async getWaitTime() {
+          return 0;
+        },
+        async getStatus() {
+          throw Error();
+        },
+        async reset() {},
+      },
+    },
+    fetchFn: async () => new Response(null, { status: 500 }),
+  });
+  await expect(client.get(baseUrl)).rejects.toThrow();
+  expect(record).toHaveBeenCalledTimes(1);
 });

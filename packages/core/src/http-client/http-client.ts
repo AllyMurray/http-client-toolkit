@@ -865,6 +865,26 @@ export class HttpClient implements HttpClientContract {
     }
   }
 
+  private async reserveRequest(
+    url: string,
+    priority: RequestPriority,
+    context: RequestEventContext,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.enforceServerCooldown(url, signal, false, context);
+    const store = this.stores.rateLimit as AdaptiveRateLimitStore | undefined;
+    if (
+      store &&
+      !(await this.enforceStoreRateLimit(
+        context.resourceKey,
+        priority,
+        signal,
+        context,
+      ))
+    )
+      await store.record(context.resourceKey, priority);
+  }
+
   private async enforceStoreRateLimit(
     resource: string,
     priority: RequestPriority,
@@ -1933,18 +1953,7 @@ export class HttpClient implements HttpClientContract {
         }
       }
 
-      await this.enforceServerCooldown(url, signal, false, requestContext);
-      // 3. Rate limiting — check if request can proceed
-      let alreadyRecordedRateLimit = false;
-      if (this.stores.rateLimit) {
-        alreadyRecordedRateLimit = await this.enforceStoreRateLimit(
-          resource,
-          priority,
-          signal,
-          requestContext,
-        );
-      }
-
+      await this.reserveRequest(url, priority, requestContext, signal);
       // 4. Execute the actual HTTP request (with optional retry)
       // Build base headers once — conditional headers on top of user headers
       const fetchHeaders = new Headers(options.headers);
@@ -2015,12 +2024,6 @@ export class HttpClient implements HttpClientContract {
       }
 
       const result = data as Result;
-
-      // 7. Record the request for rate limiting
-      if (this.stores.rateLimit && !alreadyRecordedRateLimit) {
-        const rateLimit = this.stores.rateLimit as AdaptiveRateLimitStore;
-        await rateLimit.record(resource, priority);
-      }
 
       // 8. Cache the result
       if (this.stores.cache) {
