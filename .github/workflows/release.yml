@@ -21,6 +21,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
+      checks: read
       contents: write
       id-token: write
     env:
@@ -133,8 +135,15 @@ jobs:
       - name: Commit release metadata
         if: steps.release_mode.outputs.should_version == 'true'
         run: |
-          git add .
+          git add -- .changeset bun.lock packages/*/package.json packages/*/CHANGELOG.md
           git commit -m "chore: release packages"
+
+      - name: Run required CI and fast-forward main before publishing
+        if: steps.release_mode.outputs.should_version == 'true'
+        timeout-minutes: 30
+        run: bash scripts/push-release-commit.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Publish packages
         if: steps.release_mode.outputs.should_publish == 'true'
@@ -145,21 +154,27 @@ jobs:
           NODE_AUTH_TOKEN: ''
           NPM_CONFIG_PROVENANCE: true
 
-      - name: Push release commit and tags atomically
+      # Changesets skips versions already on npm, including any published
+      # before a previous run failed to push its tags.
+      - name: Recover missing package tags on retry
+        if: steps.release_mode.outputs.mode == 'publish-existing'
+        run: bunx changeset git-tag
+
+      - name: Push package tags atomically
         if: steps.release_mode.outputs.should_publish == 'true'
         run: |
-          mapfile -t RELEASE_TAGS < <(git tag --points-at HEAD)
-          git push --atomic origin HEAD:main "${RELEASE_TAGS[@]}"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mapfile -t RELEASE_TAGS < <(git tag --points-at HEAD --list '@http-client-toolkit/*@*')
+          if (( ${#RELEASE_TAGS[@]} )); then
+            git push --atomic origin "${RELEASE_TAGS[@]}"
+          fi
 
       - name: Create GitHub releases
         if: steps.release_mode.outputs.should_publish == 'true'
         run: |
-          for TAG in $(git tag --points-at HEAD); do
+          for TAG in $(git tag --points-at HEAD --list '@http-client-toolkit/*@*'); do
             if ! gh release view "$TAG" >/dev/null 2>&1; then
               echo "Creating release for $TAG"
-              gh release create "$TAG" --title "$TAG" --generate-notes
+              gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
             fi
           done
         env:

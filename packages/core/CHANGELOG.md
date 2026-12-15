@@ -1,5 +1,11 @@
 # @http-client-toolkit/core
 
+## 5.0.3
+
+### Patch Changes
+
+- fbac8e4: Fix browser builds by removing the Node.js crypto dependency from GET request hashing. Existing cache and deduplication keys remain unchanged.
+
 ## 5.0.2
 
 ### Patch Changes
