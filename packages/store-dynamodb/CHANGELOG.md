@@ -1,5 +1,45 @@
 # @http-client-toolkit/store-dynamodb
 
+## 5.0.4
+
+### Patch Changes
+
+- 7e598e8: Update the quick starts and option reference for nested cache and rate limit settings and the Node.js 22 runtime minimum.
+- 7e598e8: Apply the client default rate limit to unconfigured resources across all backends while retaining explicit overrides.
+- 7e598e8: Count both priority pools against the resource limit. DynamoDB reservations now check recorded events and conditionally advance a shared revision to prevent concurrent oversubscription.
+- 7e598e8: Keep one request slot available for returning users after sustained inactivity, bounded by the overall limit.
+- 7e598e8: Ignore late completion or failure from a previous owner after an in-flight request has been replaced.
+- 7e598e8: Preserve existing tags when SQLite or DynamoDB skips an oversized cache write.
+- 7e598e8: Clean up other tag associations for invalidated keys and include scoped tag rows in cache clears.
+- 7e598e8: Retry only unprocessed tag writes with bounded backoff and report exhausted retries.
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+  - @http-client-toolkit/core@5.0.4
+
 ## 5.0.3
 
 ### Patch Changes
