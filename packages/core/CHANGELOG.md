@@ -1,5 +1,36 @@
 # @http-client-toolkit/core
 
+## 5.0.4
+
+### Patch Changes
+
+- 7e598e8: Reject aborted joiners promptly while allowing the owning request to complete.
+- 7e598e8: Prevent adaptive user reservations from exceeding the resource limit or producing negative background capacity.
+- 7e598e8: Apply server cooldowns only to callers that need an upstream request.
+- 7e598e8: Update the quick starts and option reference for nested cache and rate limit settings and the Node.js 22 runtime minimum.
+- 7e598e8: Count conditional requests and unsuccessful HTTP responses toward store limits.
+- 7e598e8: Separate requests with different credentials or representation headers while preserving headerless request keys.
+- 7e598e8: Preserve null values in memory. Return successful empty responses to waiting callers without another upstream fetch.
+- 7e598e8: Prevent stale fallback to an obsolete response after a successful no-store replacement.
+- 7e598e8: Serve responses without freshness headers from cache for their configured lifetime.
+- 7e598e8: Keep one request slot available for returning users after sustained inactivity, bounded by the overall limit.
+- 7e598e8: Acquire deduplication ownership before reading results so completed requests cannot bypass cache expiration, invalidation or no-store.
+- 7e598e8: Round dynamically scaled user capacity down to whole requests and assign the remaining slots to background traffic.
+- 7e598e8: Match Vary and deduplication keys against intercepted headers and capture the headers sent by the successful attempt.
+- 7e598e8: Ignore late completion or failure from a previous owner after an in-flight request has been replaced.
+- 7e598e8: Propagate application TypeErrors from interceptors and response handlers instead of silently returning stale data.
+- 7e598e8: Leave an existing job intact when another request fails before acquiring ownership.
+- 7e598e8: Wait for cooldown persistence and propagate storage errors through the request promise.
+- 7e598e8: Keep distinct query parameters such as `__proto__` separate in cache and deduplication keys.
+- 7e598e8: Apply cooldowns and reserve background quota before revalidating stale entries.
+- 7e598e8: Share concurrent background refreshes per cache key and discard late responses after a client clears, invalidates or replaces cached data.
+- 7e598e8: Avoid multi-year cooldowns from reset timestamps close to or before the current time.
+- 7e598e8: Stop retries when the onRetry callback returns false for an HTTP or network failure.
+- 7e598e8: Evict entries when a background refresh or conditional 304 response prohibits storage.
+- 7e598e8: Apply response transformers to false, zero, empty strings and null, including background refreshes.
+- 7e598e8: Keep ETag and Last-Modified validators available for a minute beyond freshness, subject to the configured maximum TTL.
+- 7e598e8: Match Vary fields case-insensitively on both lookup and cache writes.
+
 ## 5.0.3
 
 ### Patch Changes
