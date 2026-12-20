@@ -1,5 +1,51 @@
 # @http-client-toolkit/store-memory
 
+## 5.0.4
+
+### Patch Changes
+
+- 7e598e8: Retain usage for the full rate-limit window and calculate waits independently of the adaptive monitoring interval.
+- 7e598e8: Reserve capacity before sending concurrent requests using synchronous in-memory accounting and immediate SQLite transactions.
+- 7e598e8: Update the quick starts and option reference for nested cache and rate limit settings and the Node.js 22 runtime minimum.
+- 7e598e8: Apply the client default rate limit to unconfigured resources across all backends while retaining explicit overrides.
+- 7e598e8: Preserve null values in memory. Return successful empty responses to waiting callers without another upstream fetch.
+- 7e598e8: Remove in-memory and SQLite tag associations when reads expire a cached entry.
+- 7e598e8: Elect a single new owner when callers retry a failed in-memory job.
+- 7e598e8: Count both priority pools against the resource limit. DynamoDB reservations now check recorded events and conditionally advance a shared revision to prevent concurrent oversubscription.
+- 7e598e8: Keep one request slot available for returning users after sustained inactivity, bounded by the overall limit.
+- 7e598e8: Acquire deduplication ownership before reading results so completed requests cannot bypass cache expiration, invalidation or no-store.
+- 7e598e8: Ignore late completion or failure from a previous owner after an in-flight request has been replaced.
+- 7e598e8: Enforce memory and item budgets even when a single eviction batch is insufficient.
+- 7e598e8: Update in-memory request totals when resetting a resource during configuration changes.
+- 7e598e8: Safely settle failed, expired and cleared in-memory jobs even when no callers are waiting.
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+- Updated dependencies [7e598e8]
+  - @http-client-toolkit/core@5.0.4
+
 ## 5.0.3
 
 ### Patch Changes
