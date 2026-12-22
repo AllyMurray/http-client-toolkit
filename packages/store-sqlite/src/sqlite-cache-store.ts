@@ -437,9 +437,4 @@ export class SQLiteCacheStore<T = unknown> implements CacheStore<T> {
       this.cleanupInterval.unref();
     }
   }
-
-  private async cleanupExpiredItems(): Promise<void> {
-    const now = Date.now();
-    await this.db.delete(cacheTable).where(lt(cacheTable.expiresAt, now));
-  }
 }
