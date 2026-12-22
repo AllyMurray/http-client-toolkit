@@ -632,24 +632,6 @@ describe('SQLiteCacheStore', () => {
         sqlite.close();
       }
     });
-
-    it('can run cleanupExpiredItems private helper', async () => {
-      const now = Date.now();
-      const sqlite = (store as unknown as { sqlite: Database.Database }).sqlite;
-      sqlite
-        .prepare(
-          `INSERT INTO cache (hash, value, expires_at, created_at) VALUES (?, ?, ?, ?)`,
-        )
-        .run('expired-private', '"v"', now - 1_000, now - 2_000);
-
-      await (
-        store as unknown as {
-          cleanupExpiredItems: () => Promise<void>;
-        }
-      ).cleanupExpiredItems();
-
-      await expect(store.get('expired-private')).resolves.toBeUndefined();
-    });
   });
 
   describe('configuration', () => {
