@@ -800,3 +800,162 @@ for (const sharedPacer of [true, false]) {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 }
+
+for (const duration of [1, 100]) {
+  test(
+    'reuses a charge only while its returned window is valid, duration=' +
+      duration,
+    async () => {
+      const clock = spyOn(Date, 'now').mockReturnValue(1000);
+      try {
+        const acquireWithWindow = mock(async () => ({
+          resetTime: new Date(Date.now() + duration),
+        }));
+        const store = { ...rollingStore(1, 1000), acquireWithWindow };
+        let first = true;
+        const client = new HttpClient({
+          name: 'sdk',
+          rateLimit: {
+            store,
+            throw: false,
+            pacer: {
+              checkSlot(_key, phase) {
+                if (phase === 'reserve' && first) {
+                  first = false;
+                  return 2;
+                }
+                return 0;
+              },
+              acquire: () => 0,
+              complete() {},
+            },
+          },
+          observability: {
+            onEvent(event) {
+              if (event.type === 'rateLimit:wait') clock.mockReturnValue(1002);
+            },
+          },
+          fetchFn: async () => Response.json({}),
+        });
+        await client.get(url);
+        expect(acquireWithWindow).toHaveBeenCalledTimes(duration === 1 ? 2 : 1);
+        expect(store.acquire).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+}
+
+test('a refusal after an expired grant does not dispatch or fall back to boolean admission', async () => {
+  const fetchFn = mock(async () => Response.json({}));
+  const acquireWithWindow = mock(
+    async (): Promise<false | { resetTime: Date }> => false,
+  ).mockResolvedValueOnce({ resetTime: new Date(0) });
+  const store = { ...rollingStore(1, 1000), acquireWithWindow };
+  const client = new HttpClient({ name: 'sdk', rateLimit: { store }, fetchFn });
+  await expect(client.get(url)).rejects.toThrow('Rate limit exceeded');
+  await expect(client.get(url)).rejects.toThrow('Rate limit exceeded');
+  expect(store.acquire).not.toHaveBeenCalled();
+  expect(fetchFn).not.toHaveBeenCalled();
+});
+
+test('an expired acknowledgement is renewed immediately even in fail-fast mode', async () => {
+  const acquireWithWindow = mock(async () => ({
+    resetTime: new Date(Date.now() + 60000),
+  })).mockResolvedValueOnce({ resetTime: new Date(0) });
+  const store = { ...rollingStore(1, 1000), acquireWithWindow };
+  const client = new HttpClient({
+    name: 'sdk',
+    rateLimit: { store, throw: true },
+    fetchFn: async () => Response.json({ ok: true }),
+  });
+  expect(await client.get(url)).toEqual({ ok: true });
+  expect(acquireWithWindow).toHaveBeenCalledTimes(2);
+  expect(store.acquire).not.toHaveBeenCalled();
+});
+
+test('invalid and repeatedly expired windows fail closed without spinning', async () => {
+  const acquireWithWindow = mock(async () => ({
+    resetTime: new Date(0),
+  })).mockResolvedValueOnce({ resetTime: new Date(NaN) });
+  const store = { ...rollingStore(1, 1000), acquireWithWindow };
+  const fetchFn = mock(async () => Response.json({}));
+  const client = new HttpClient({
+    name: 'sdk',
+    rateLimit: { store, throw: false },
+    fetchFn,
+  });
+  await expect(client.get(url)).rejects.toThrow('invalid reset time');
+  await expect(client.get(url)).rejects.toThrow('expired reset time');
+  expect(acquireWithWindow).toHaveBeenCalledTimes(3);
+  expect(fetchFn).not.toHaveBeenCalled();
+});
+
+test('window-aware stores charge after an unpaced asynchronous interceptor', async () => {
+  const order: Array<string> = [];
+  const store = {
+    ...rollingStore(1, 1000),
+    async acquireWithWindow() {
+      order.push('charge');
+      return { resetTime: new Date(Date.now() + 60000) };
+    },
+  };
+  const client = new HttpClient({
+    name: 'sdk',
+    rateLimit: { store },
+    requestInterceptor: async (_, init) => {
+      order.push('intercept');
+      return init;
+    },
+    fetchFn: async () => {
+      order.push('send');
+      return Response.json({});
+    },
+  });
+  await client.get(url);
+  expect(order).toEqual(['intercept', 'charge', 'send']);
+});
+
+for (const always of [false, true]) {
+  test(
+    'renews at the transport boundary and bounds repeated expiry: ' + always,
+    async () => {
+      const clock = spyOn(Date, 'now').mockReturnValue(1000);
+      try {
+        const acquireWithWindow = mock(async () => ({
+          resetTime: new Date(Date.now() + 1),
+        }));
+        const cancel = mock(() => {});
+        const fetchFn = mock(async () => Response.json({}));
+        const client = new HttpClient({
+          name: 'sdk',
+          fetchFn,
+          rateLimit: {
+            store: { ...rollingStore(1, 1000), acquireWithWindow },
+            pacer: {
+              acquire: () => 0,
+              complete() {},
+              cancel,
+              checkSlot(_, phase) {
+                if (phase === 'reserve' && (always || Date.now() === 1000))
+                  clock.mockReturnValue(Date.now() + 1);
+                return 0;
+              },
+            },
+          },
+        });
+        if (always)
+          await expect(client.get(url)).rejects.toThrow(
+            'expired before dispatch',
+          );
+        else await client.get(url);
+        expect(fetchFn).toHaveBeenCalledTimes(always ? 0 : 1);
+        expect(acquireWithWindow).toHaveBeenCalledTimes(2);
+        expect(cancel).toHaveBeenCalledTimes(always ? 2 : 1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+}

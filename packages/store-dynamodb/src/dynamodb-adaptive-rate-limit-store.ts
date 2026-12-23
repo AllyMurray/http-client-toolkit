@@ -17,6 +17,7 @@ import {
   type AdaptiveRateLimitStore as IAdaptiveRateLimitStore,
   type RequestPriority,
   type AdaptiveConfigSchema,
+  type RateLimitGrant,
   type RateLimitConfig,
   type ActivityMetrics,
   type DynamicCapacityResult,
@@ -140,6 +141,13 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<boolean> {
+    return (await this.acquireWithWindow(resource, priority)) !== false;
+  }
+
+  async acquireWithWindow(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): Promise<RateLimitGrant | false> {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
@@ -215,7 +223,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
             metrics.recentUserRequests,
           );
 
-        return true;
+        return { resetTime: new Date(Math.ceil(now + config.windowMs)) };
       } catch (error: unknown) {
         throwIfDynamoTableMissing(error, this.tableName);
 
@@ -313,7 +321,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
         capacity.userReserved -
         currentUserUsage +
         (capacity.backgroundMax - currentBackgroundUsage),
-      resetTime: new Date(Date.now() + config.windowMs),
+      resetTime: new Date(Math.ceil(Date.now() + config.windowMs)),
       limit: this.getResourceLimit(resource),
       adaptive: {
         userReserved: capacity.userReserved,
@@ -372,7 +380,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
 
     // Find the oldest request for this priority using GSI
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     let result;
     try {
@@ -656,7 +664,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
   ): Promise<number> {
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     try {
       return await queryCountAllPages(this.docClient, {
@@ -682,7 +690,7 @@ export class DynamoDBAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
   ): Promise<boolean> {
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     try {
       const events = await queryItemsAllPages(this.docClient, {

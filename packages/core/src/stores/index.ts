@@ -2,6 +2,7 @@ export type { CacheStore } from './cache-store.js';
 export type { DedupeStore } from './dedupe-store.js';
 export type {
   RateLimitStore,
+  RateLimitGrant,
   AdaptiveRateLimitStore,
   RequestPriority,
   AdaptiveConfig,

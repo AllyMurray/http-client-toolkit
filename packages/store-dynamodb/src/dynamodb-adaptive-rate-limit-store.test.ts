@@ -22,6 +22,16 @@ describe('DynamoDBAdaptiveRateLimitStore', () => {
   let store: DynamoDBAdaptiveRateLimitStore;
   const defaultConfig = { limit: 200, windowMs: 3600000 };
 
+  it('reports the exact expiry of the event in the successful transaction', async () => {
+    ddbMock.on(TransactWriteCommand).resolves({});
+    store.setResourceConfig('receipt', { limit: 100, windowMs: 12344.5 });
+    const grant = await store.acquireWithWindow('receipt', 'user');
+    const items =
+      ddbMock.commandCalls(TransactWriteCommand)[0]!.args[0].input
+        .TransactItems!;
+    const timestamp = items[1]!.Put!.Item!.timestamp as number;
+    expect(grant).toEqual({ resetTime: new Date(timestamp + 12345) });
+  });
   it('applies the client default to unconfigured resources', async () => {
     store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
     store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });

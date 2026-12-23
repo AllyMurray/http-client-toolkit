@@ -15,6 +15,7 @@ import {
   CacheStore,
   DedupeStore,
   RateLimitStore,
+  type RateLimitGrant,
   AdaptiveRateLimitStore,
   RequestPriority,
   hashRequest,
@@ -342,7 +343,10 @@ export class HttpClient implements HttpClientContract {
       rateLimit: options.rateLimit?.store,
     };
     const rateStore = this.stores.rateLimit;
-    if (rateStore && options.rateLimit?.pacer) {
+    if (
+      rateStore &&
+      (options.rateLimit?.pacer || rateStore.acquireWithWindow)
+    ) {
       this.serverCooldowns =
         storeCooldowns.get(rateStore) ?? this.serverCooldowns;
       storeCooldowns.set(rateStore, this.serverCooldowns);
@@ -894,7 +898,7 @@ export class HttpClient implements HttpClientContract {
     let succeeded = false;
     let budget: ResponseBudget | undefined;
     try {
-      if (pacer) {
+      if (pacer || store?.acquireWithWindow) {
         // Preview without spending quota while a local admission may still block.
         await this.enforceServerCooldown(
           url,
@@ -906,11 +910,20 @@ export class HttpClient implements HttpClientContract {
         );
         reserved = !preview;
         const startedAt = Date.now();
+        let grant: RateLimitGrant | undefined;
+        let renewedAtDispatch = false;
         for (;;) {
-          await this.reserveRequest(url, priority, context, signal, retry);
+          grant = await this.reserveRequest(
+            url,
+            priority,
+            context,
+            signal,
+            retry,
+            grant,
+          );
           if (!store) break;
           // Store admission may have raced another dispatch or a new cooldown.
-          // After a wait we need fresh local admission, not an aged slot.
+          // Only reuse a charge when the store confirms its window is still open.
           const decision = await this.enforceServerCooldown(
             url,
             signal,
@@ -922,6 +935,23 @@ export class HttpClient implements HttpClientContract {
           );
           if (decision === 'retry') continue;
           reserved = true;
+          if (grant && grant.resetTime.getTime() <= Date.now()) {
+            if (renewedAtDispatch)
+              throw new Error('Rate limit store grant expired before dispatch');
+            renewedAtDispatch = true;
+            if (preview && pacer) {
+              reserved = false;
+              await this.finishPacer(
+                pacer,
+                context.resourceKey,
+                false,
+                undefined,
+                signal,
+                true,
+              );
+            }
+            continue;
+          }
           break;
         }
         signal?.throwIfAborted();
@@ -1150,19 +1180,21 @@ export class HttpClient implements HttpClientContract {
     context: RequestEventContext,
     signal?: AbortSignal,
     retry = false,
-  ): Promise<void> {
+    previous?: RateLimitGrant,
+  ): Promise<RateLimitGrant | undefined> {
     await this.enforceServerCooldown(url, signal, retry, context);
     if (this.options.pacer) signal?.throwIfAborted();
     const store = this.stores.rateLimit as AdaptiveRateLimitStore | undefined;
-    if (
-      store &&
-      !(await this.enforceStoreRateLimit(
-        context.resourceKey,
-        priority,
-        signal,
-        context,
-      ))
-    ) {
+    if (!store) return;
+    if (previous && previous.resetTime.getTime() > Date.now()) return previous;
+    const result = await this.enforceStoreRateLimit(
+      context.resourceKey,
+      priority,
+      signal,
+      context,
+    );
+    if (typeof result !== 'boolean') return result;
+    if (!result) {
       if (this.options.pacer) signal?.throwIfAborted();
       await this.awaitAdmission(
         store.record(context.resourceKey, priority),
@@ -1170,6 +1202,7 @@ export class HttpClient implements HttpClientContract {
         signal,
       );
     }
+    return undefined;
   }
 
   private async enforceStoreRateLimit(
@@ -1177,12 +1210,32 @@ export class HttpClient implements HttpClientContract {
     priority: RequestPriority,
     signal?: AbortSignal,
     eventContext?: RequestEventContext,
-  ): Promise<boolean> {
+  ): Promise<boolean | RateLimitGrant> {
     const rateLimit = this.stores.rateLimit as AdaptiveRateLimitStore;
     const startedAt = Date.now();
     const hasAtomicAcquire = typeof rateLimit.acquire === 'function';
 
+    let grant: RateLimitGrant | undefined;
     const canProceedNow = async (): Promise<boolean> => {
+      if (rateLimit.acquireWithWindow) {
+        // An expired acknowledgement is not a refusal. Try the current
+        // window once, without polling a broken store indefinitely.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = await this.awaitAdmission(
+            rateLimit.acquireWithWindow(resource, priority),
+            resource,
+            signal,
+          );
+          if (!result) return false;
+          const until = result.resetTime.getTime();
+          if (!Number.isFinite(until))
+            throw new Error('Rate limit store returned an invalid reset time');
+          if (until <= Date.now()) continue;
+          grant = result;
+          return true;
+        }
+        throw new Error('Rate limit store returned an expired reset time');
+      }
       if (hasAtomicAcquire) {
         return this.awaitAdmission(
           rateLimit.acquire!(resource, priority),
@@ -1220,7 +1273,7 @@ export class HttpClient implements HttpClientContract {
         }
         throw error;
       }
-      return hasAtomicAcquire;
+      return grant ?? hasAtomicAcquire;
     }
 
     // Keep polling + waiting until the store explicitly allows the request or
@@ -1271,7 +1324,7 @@ export class HttpClient implements HttpClientContract {
       await wait(waitTime, signal);
     }
 
-    return hasAtomicAcquire;
+    return grant ?? hasAtomicAcquire;
   }
 
   /**
@@ -1335,7 +1388,7 @@ export class HttpClient implements HttpClientContract {
     const revalidationStartedAt = Date.now();
 
     try {
-      if (!this.options.pacer)
+      if (!this.options.pacer && !this.stores.rateLimit?.acquireWithWindow)
         await this.reserveRequest(url, 'background', eventContext);
       let revalInit: RequestInit = { ...prepared, headers: fetchHeaders };
       if (!prepared && this.options.requestInterceptor) {
@@ -2271,7 +2324,7 @@ export class HttpClient implements HttpClientContract {
         }
       }
 
-      if (!this.options.pacer)
+      if (!this.options.pacer && !this.stores.rateLimit?.acquireWithWindow)
         await this.reserveRequest(url, priority, requestContext, signal);
       // 4. Execute the actual HTTP request (with optional retry)
       // Build base headers once — conditional headers on top of user headers

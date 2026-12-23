@@ -1,4 +1,5 @@
 import {
+  type RateLimitGrant,
   type RateLimitConfig,
   type RateLimitStore,
   DEFAULT_RATE_LIMIT,
@@ -49,9 +50,12 @@ export class InMemoryRateLimitStore implements RateLimitStore {
   }
 
   async acquire(resource: string): Promise<boolean> {
+    return (await this.acquireWithWindow(resource)) !== false;
+  }
+
+  async acquireWithWindow(resource: string): Promise<RateLimitGrant | false> {
     if (!this.hasCapacity(resource)) return false;
-    this.recordNow(resource);
-    return true;
+    return this.recordNow(resource);
   }
 
   async canProceed(resource: string): Promise<boolean> {
@@ -67,9 +71,9 @@ export class InMemoryRateLimitStore implements RateLimitStore {
   }
 
   async record(resource: string): Promise<void> {
-    return this.recordNow(resource);
+    this.recordNow(resource);
   }
-  private recordNow(resource: string): void {
+  private recordNow(resource: string): RateLimitGrant {
     const config = this.resourceConfigs.get(resource) || this.defaultConfig;
     const info = this.getOrCreateRateLimitInfo(resource, config);
 
@@ -81,6 +85,7 @@ export class InMemoryRateLimitStore implements RateLimitStore {
 
     // Update reset time to be one window from now
     info.resetTime = now + config.windowMs;
+    return { resetTime: new Date(Math.ceil(info.resetTime)) };
   }
 
   async getStatus(resource: string): Promise<{
@@ -95,7 +100,7 @@ export class InMemoryRateLimitStore implements RateLimitStore {
 
     return {
       remaining: Math.max(0, info.limit - info.requests.length),
-      resetTime: new Date(info.resetTime),
+      resetTime: new Date(Math.ceil(info.resetTime)),
       limit: info.limit,
     };
   }
@@ -292,7 +297,7 @@ export class InMemoryRateLimitStore implements RateLimitStore {
     const initialLength = info.requests.length;
 
     // Remove requests older than the window
-    while (info.requests.length > 0 && info.requests[0]! < cutoff) {
+    while (info.requests.length > 0 && info.requests[0]! <= cutoff) {
       info.requests.shift();
     }
 

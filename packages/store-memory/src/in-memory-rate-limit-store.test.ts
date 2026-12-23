@@ -1,4 +1,5 @@
 import {
+  spyOn,
   describe,
   it,
   expect,
@@ -12,6 +13,32 @@ describe('InMemoryRateLimitStore', () => {
   let store: InMemoryRateLimitStore;
   const defaultConfig = { limit: 5, windowMs: 1000 };
 
+  it('releases the slot at the exact expiry reported by the store', async () => {
+    const clock = spyOn(Date, 'now').mockReturnValue(1800000000000);
+    try {
+      store.setResourceConfig('receipt', { limit: 1, windowMs: 999.5 });
+      expect(await store.acquireWithWindow('receipt')).toEqual({
+        resetTime: new Date(1800000001000),
+      });
+      clock.mockReturnValue(1800000000999);
+      expect(await store.acquireWithWindow('receipt')).toBe(false);
+      clock.mockReturnValue(1800000001000);
+      expect(await store.acquireWithWindow('receipt')).toEqual({
+        resetTime: new Date(1800000002000),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('returns the expiry of the recorded charge and refuses a second charge', async () => {
+    store.setResourceConfig('receipt', { limit: 1, windowMs: 12345 });
+    const before = Date.now();
+    const grant = await store.acquireWithWindow('receipt');
+    if (!grant) throw new Error('expected a grant');
+    expect(grant.resetTime.getTime()).toBeGreaterThanOrEqual(before + 12345);
+    expect(grant.resetTime.getTime()).toBeLessThanOrEqual(Date.now() + 12345);
+    expect(await store.acquireWithWindow('receipt')).toBe(false);
+  });
   it('applies the client default to unconfigured resources', async () => {
     await store.record('missing');
     store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });

@@ -1,10 +1,11 @@
 import {
+  type RateLimitGrant,
   type RateLimitConfig,
   type RateLimitStore,
   DEFAULT_RATE_LIMIT,
 } from '@http-client-toolkit/core';
 import Database from 'better-sqlite3';
-import { and, eq, gte, count, sql, lt } from 'drizzle-orm';
+import { and, eq, gt, count, sql, lte } from 'drizzle-orm';
 import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { rateLimitTable, serverCooldownTable } from './schema.js';
 
@@ -56,11 +57,14 @@ export class SQLiteRateLimitStore implements RateLimitStore {
   }
 
   async acquire(resource: string): Promise<boolean> {
+    return (await this.acquireWithWindow(resource)) !== false;
+  }
+
+  async acquireWithWindow(resource: string): Promise<RateLimitGrant | false> {
     return this.sqlite
       .transaction(() => {
         if (!this.hasCapacity(resource)) return false;
-        this.recordNow(resource);
-        return true;
+        return this.recordNow(resource);
       })
       .immediate();
   }
@@ -85,7 +89,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          gte(rateLimitTable.timestamp, windowStart),
+          gt(rateLimitTable.timestamp, windowStart),
         ),
       )
       .get();
@@ -93,15 +97,20 @@ export class SQLiteRateLimitStore implements RateLimitStore {
   }
 
   async record(resource: string): Promise<void> {
-    return this.recordNow(resource);
+    this.recordNow(resource);
   }
-  private recordNow(resource: string): void {
+  private recordNow(resource: string): RateLimitGrant {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
 
     const now = Date.now();
     this.db.insert(rateLimitTable).values({ resource, timestamp: now }).run();
+    return {
+      resetTime: new Date(
+        Math.ceil(now + this.getResourceConfig(resource).windowMs),
+      ),
+    };
   }
 
   async getStatus(resource: string): Promise<{
@@ -126,14 +135,14 @@ export class SQLiteRateLimitStore implements RateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          gte(rateLimitTable.timestamp, windowStart),
+          gt(rateLimitTable.timestamp, windowStart),
         ),
       );
 
     const currentRequests = (result[0]?.count as number) || 0;
     const remaining = Math.max(0, config.limit - currentRequests);
 
-    const resetTime = new Date(now + config.windowMs);
+    const resetTime = new Date(Math.ceil(now + config.windowMs));
 
     return {
       remaining,
@@ -174,7 +183,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          gte(rateLimitTable.timestamp, windowStart),
+          gt(rateLimitTable.timestamp, windowStart),
         ),
       );
 
@@ -190,7 +199,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          gte(rateLimitTable.timestamp, windowStart),
+          gt(rateLimitTable.timestamp, windowStart),
         ),
       )
       .orderBy(rateLimitTable.timestamp)
@@ -390,7 +399,7 @@ export class SQLiteRateLimitStore implements RateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          lt(rateLimitTable.timestamp, windowStart),
+          lte(rateLimitTable.timestamp, windowStart),
         ),
       )
       .run();
