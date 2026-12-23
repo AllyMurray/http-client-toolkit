@@ -7,8 +7,10 @@ export interface ResponseBudget {
 
 /** A shared implementation must reserve each slot atomically. */
 export interface ResponsePacer {
-  /** Optional non-consuming preview. Defers acquisition until the local store admits the attempt. */
-  getWaitTime?(key: string): number;
+  /** Optional synchronous two-phase admission for use with local stores.
+   * Preview never spends capacity. Reserve must check and claim the slot atomically.
+   */
+  checkSlot?(key: string, phase: 'preview' | 'reserve'): number;
   /** Return zero to reserve an attempt, or milliseconds to wait before rechecking. */
   acquire(key: string): number | Promise<number>;
   /** Release a reservation when dispatch is cancelled. Defaults to complete(key). */
@@ -47,7 +49,8 @@ export class InMemoryResponsePacer implements ResponsePacer {
     }
   }
 
-  getWaitTime(key: string): number {
+  checkSlot(key: string, phase: 'preview' | 'reserve'): number {
+    if (phase === 'reserve') return this.acquire(key);
     return Math.max(0, (this.windows.get(key)?.nextAt ?? 0) - Date.now());
   }
 

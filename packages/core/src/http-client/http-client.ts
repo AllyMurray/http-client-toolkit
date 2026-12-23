@@ -99,10 +99,10 @@ function unpackJobResult(value: unknown, jobId: string): unknown {
     : value;
 }
 
-async function waitForJob(
-  promise: Promise<unknown>,
+async function waitForJob<T>(
+  promise: Promise<T>,
   signal?: AbortSignal,
-): Promise<unknown> {
+): Promise<T> {
   if (!signal) return promise;
   let onAbort!: () => void;
   const aborted = new Promise<never>((_, reject) => {
@@ -670,7 +670,7 @@ export class HttpClient implements HttpClientContract {
     }
 
     const parsed = Number.parseInt(value.trim(), 10);
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
       return undefined;
     }
 
@@ -684,7 +684,7 @@ export class HttpClient implements HttpClientContract {
 
     const numeric = Number.parseInt(value.trim(), 10);
     if (Number.isFinite(numeric) && numeric >= 0) {
-      return numeric * 1000;
+      return Number.isSafeInteger(numeric * 1000) ? numeric * 1000 : undefined;
     }
 
     const dateMs = Date.parse(value);
@@ -705,6 +705,11 @@ export class HttpClient implements HttpClientContract {
       return 0;
     }
 
+    if (
+      this.options.resetFormat !== 'epoch-milliseconds' &&
+      !Number.isSafeInteger(parsed * 1000)
+    )
+      return undefined;
     switch (this.options.resetFormat) {
       case 'epoch-milliseconds':
         return Math.max(0, parsed - Date.now());
@@ -741,7 +746,10 @@ export class HttpClient implements HttpClientContract {
       const seconds = this.parseIntegerHeader(
         member.match(/(?:^|;)\s*t\s*=\s*(\d+)\s*(?:;|$)/i)?.[1],
       );
-      const resetMs = seconds === undefined ? undefined : seconds * 1000;
+      const resetMs =
+        seconds !== undefined && Number.isSafeInteger(seconds * 1000)
+          ? seconds * 1000
+          : undefined;
       if (members.length === 1) return { remaining, resetMs };
       if (remaining === undefined || !resetMs) continue;
       // Prefer exhausted policies, then the most restrictive complete pair.
@@ -775,17 +783,14 @@ export class HttpClient implements HttpClientContract {
     return { effectiveRemaining, effectiveResetMs, retryAfterMs };
   }
 
-  /** A slow external pacer must not keep an aborted request alive. */
-  private async acquirePacer(
-    pacer: ResponsePacer,
+  /** Bound each remote admission step, including store calls holding a pacing slot. */
+  private async awaitAdmission<T>(
+    pending: Promise<T>,
     scope: string,
-    remainingMs: number,
     signal?: AbortSignal,
-  ): Promise<number> {
-    signal?.throwIfAborted();
-    const pending = pacer.acquire(scope);
-    if (typeof pending === 'number') return pending;
-
+    remainingMs = this.options.maxWaitTime,
+  ): Promise<T> {
+    if (!this.options.pacer) return pending;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -799,10 +804,22 @@ export class HttpClient implements HttpClientContract {
       );
     });
     try {
-      return (await waitForJob(
-        Promise.race([pending, deadline]),
-        signal,
-      )) as number;
+      return await waitForJob(Promise.race([pending, deadline]), signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A slow external pacer must not keep an aborted request alive. */
+  private async awaitReservation(
+    pending: Promise<number>,
+    pacer: ResponsePacer,
+    scope: string,
+    remainingMs: number,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    try {
+      return await this.awaitAdmission(pending, scope, signal, remainingMs);
     } catch (error) {
       // A remote reservation may still succeed after the caller has left.
       void pending
@@ -811,8 +828,6 @@ export class HttpClient implements HttpClientContract {
         )
         .catch(() => undefined);
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -862,7 +877,7 @@ export class HttpClient implements HttpClientContract {
   ): Promise<Response> {
     const pacer = this.options.pacer;
     const store = this.stores.rateLimit;
-    const preview = !!(pacer?.getWaitTime && store);
+    const preview = !!(pacer?.checkSlot && store);
     const retry = attempt > 1;
     let reserved = false;
     let sent = false;
@@ -895,10 +910,9 @@ export class HttpClient implements HttpClientContract {
             false,
             startedAt,
           );
-          if (decision !== 'retry') {
-            reserved = true;
-            break;
-          }
+          if (decision === 'retry') continue;
+          reserved = true;
+          break;
         }
         signal?.throwIfAborted();
       }
@@ -914,7 +928,7 @@ export class HttpClient implements HttpClientContract {
         context,
         attempt,
       );
-      succeeded = true;
+      succeeded = response.ok;
       return response;
     } finally {
       if (pacer && reserved)
@@ -977,14 +991,15 @@ export class HttpClient implements HttpClientContract {
     const scope = this.resolveRateLimitKey(url);
     const cooldownUntilMs = now + waitMs;
 
-    if (this.stores.rateLimit?.setCooldown) {
-      await this.stores.rateLimit.setCooldown(scope, cooldownUntilMs);
-    } else {
+    // Keep a synchronous dispatch guard even when a remote store persists
+    // cooldowns. A second network read after admission could age the local slot.
+    if (this.options.pacer || !this.stores.rateLimit?.setCooldown) {
       this.serverCooldowns.set(
         scope,
         Math.max(this.serverCooldowns.get(scope) ?? 0, cooldownUntilMs),
       );
     }
+    await this.stores.rateLimit?.setCooldown?.(scope, cooldownUntilMs);
 
     if (eventContext) {
       this.emitEvent({
@@ -1030,21 +1045,36 @@ export class HttpClient implements HttpClientContract {
     // cooldown is still active. This avoids bypassing limits when cooldown
     // duration is longer than maxWaitTime.
     while (true) {
-      const cooldownUntil = await this.readCooldown(scope);
-      let waitMs = (cooldownUntil ?? 0) - Date.now();
+      const dispatch = dispatchStartedAt !== undefined;
+      const external = dispatch
+        ? undefined
+        : await this.awaitAdmission(this.readCooldown(scope), scope, signal);
+      const local = this.serverCooldowns.get(scope);
+      let waitMs = Math.max(external ?? 0, local ?? 0) - Date.now();
       let paced = false;
       if (waitMs <= 0) {
-        if (cooldownUntil) await this.removeCooldown(scope);
+        if (local) this.serverCooldowns.delete(scope);
+        if (external)
+          await this.awaitAdmission(this.removeCooldown(scope), scope, signal);
         if (!pacer) return;
-        waitMs = preview
-          ? pacer.getWaitTime!(scope)
-          : await this.acquirePacer(
-              pacer,
-              scope,
-              this.options.maxWaitTime - (Date.now() - startedAt),
-              signal,
-            );
-        if (waitMs === 0) return;
+        signal?.throwIfAborted();
+        const slot =
+          dispatch || preview
+            ? pacer.checkSlot!(scope, dispatch ? 'reserve' : 'preview')
+            : pacer.acquire(scope);
+        if (typeof slot === 'number') {
+          if (slot === 0) return;
+          waitMs = slot;
+        } else {
+          waitMs = await this.awaitReservation(
+            slot,
+            pacer,
+            scope,
+            this.options.maxWaitTime - (Date.now() - startedAt),
+            signal,
+          );
+          if (waitMs === 0) return;
+        }
         if (!Number.isFinite(waitMs) || waitMs < 0)
           throw new RangeError('Invalid response pacer delay');
         paced = true;
@@ -1123,8 +1153,14 @@ export class HttpClient implements HttpClientContract {
         signal,
         context,
       ))
-    )
-      await store.record(context.resourceKey, priority);
+    ) {
+      if (this.options.pacer) signal?.throwIfAborted();
+      await this.awaitAdmission(
+        store.record(context.resourceKey, priority),
+        context.resourceKey,
+        signal,
+      );
+    }
   }
 
   private async enforceStoreRateLimit(
@@ -1139,15 +1175,27 @@ export class HttpClient implements HttpClientContract {
 
     const canProceedNow = async (): Promise<boolean> => {
       if (hasAtomicAcquire) {
-        return rateLimit.acquire!(resource, priority);
+        return this.awaitAdmission(
+          rateLimit.acquire!(resource, priority),
+          resource,
+          signal,
+        );
       }
-      return rateLimit.canProceed(resource, priority);
+      return this.awaitAdmission(
+        rateLimit.canProceed(resource, priority),
+        resource,
+        signal,
+      );
     };
 
     if (this.options.throwOnRateLimit) {
       const canProceed = await canProceedNow();
       if (!canProceed) {
-        const waitTime = await rateLimit.getWaitTime(resource, priority);
+        const waitTime = await this.awaitAdmission(
+          rateLimit.getWaitTime(resource, priority),
+          resource,
+          signal,
+        );
         const error = new Error(
           `Rate limit exceeded for resource '${resource}'. Wait ${waitTime}ms before retrying.`,
         );
@@ -1170,7 +1218,11 @@ export class HttpClient implements HttpClientContract {
     // we exhaust maxWaitTime. A single one-off sleep can otherwise let a request
     // through while still over limit.
     while (!(await canProceedNow())) {
-      const suggestedWaitMs = await rateLimit.getWaitTime(resource, priority);
+      const suggestedWaitMs = await this.awaitAdmission(
+        rateLimit.getWaitTime(resource, priority),
+        resource,
+        signal,
+      );
       const elapsedMs = Date.now() - startedAt;
       const remainingWaitBudgetMs = this.options.maxWaitTime - elapsedMs;
 

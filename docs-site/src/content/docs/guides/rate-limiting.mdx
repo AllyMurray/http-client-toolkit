@@ -160,7 +160,7 @@ const client = new HttpClient({
 });
 ```
 
-With both controls enabled, the built-in pacer checks eligibility before local admission and reserves at dispatch. A local rejection leaves the server allowance intact. The client rechecks cooldowns after store admission. If another request takes the slot during admission, the store may already have recorded the attempt. Stores have no rollback operation.
+With both controls enabled, the built-in pacer checks eligibility before local admission and reserves at dispatch. A local rejection leaves the server allowance intact. The client reads shared cooldowns before local admission and checks cooldowns observed by this client again at dispatch. A remote store must enforce its own admission and cooldown rules atomically if other processes can change them during admission. If another request takes the slot during admission, the store may already have recorded the attempt. Stores have no rollback operation.
 
 Share a pacer instance and consistent keys across clients in one process for a shared server budget. Share the local store too if its ceiling applies to both. Keep credentials and raw query strings out of keys. Cross-process pacing requires a custom `ResponsePacer` with atomic reservations.
 

@@ -211,7 +211,7 @@ const client = new HttpClient({
 
 Custom pacers implement `acquire` and `complete`. Both may return a promise. The client bounds the wait for each with `maxWaitTime` and honours cancellation. A cleanup failure or timeout preserves the original response or transport error. If a reservation arrives after cancellation or timeout, the client releases it.
 
-- Optional `getWaitTime(key)` checks the current delay synchronously without reserving capacity. With a local store this lets the client defer the actual reservation until the store admits the request.
+- Optional `checkSlot(key, phase)` enables synchronous two-phase admission when a store is configured. Return the delay in milliseconds for `'preview'` without spending quota. For `'reserve'`, recheck and atomically claim the slot when returning zero. Both phases must be synchronous. Without this hook, the client awaits `acquire` before local admission.
 - Optional `cancel(key)` releases an unused reservation before dispatch. Without it, the client calls `complete(key)` without a budget.
 - `acquire(key)` atomically reserves a slot and returns zero, or returns a positive delay in milliseconds before another check.
 - `complete(key, budget?)` releases the in-flight reservation after each attempt. A `ResponseBudget` supplies `remaining`, `resetAt` in Unix milliseconds and optional `limit`. Handle an absent budget for failed attempts and responses without usable headers.

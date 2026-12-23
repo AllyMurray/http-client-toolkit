@@ -612,10 +612,152 @@ test('a dispatch delay requires fresh local admission after waiting', async () =
     rateLimit: {
       store,
       throw: false,
-      pacer: { getWaitTime: () => 0, acquire, complete: () => {} },
+      pacer: {
+        checkSlot: (_, phase) => (phase === 'preview' ? 0 : acquire()),
+        acquire,
+        complete: () => {},
+      },
     },
   });
   await client.get(url);
   expect(store.acquire).toHaveBeenCalledTimes(2);
   expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+test('a cooldown started during asynchronous dispatch acquisition cancels the reservation', async () => {
+  const started = deferred<void>();
+  const gate = deferred<number>();
+  const cancel = mock(() => {});
+  const acquire = mock(
+    (): number | Promise<number> => 0,
+  ).mockImplementationOnce(() => {
+    started.resolve();
+    return gate.promise;
+  });
+  const fetchFn = mock(async () =>
+    Response.json({}, { status: 429, headers: { 'Retry-After': '60' } }),
+  );
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn,
+    rateLimit: {
+      store: rollingStore(5, 60000),
+      pacer: {
+        acquire,
+        cancel,
+        complete: () => {},
+      },
+    },
+  });
+  const stalled = client.get(url);
+  await started.promise;
+  await expect(client.get(url)).rejects.toThrow();
+  gate.resolve(0);
+  await expect(stalled).rejects.toThrow('Rate limit exceeded');
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+test('pending cleanup cannot mask an HTTP failure', async () => {
+  const finish = deferred<void>();
+  const controller = new AbortController();
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn: async () => Response.json({}, { status: 403 }),
+    rateLimit: {
+      pacer: {
+        acquire: () => 0,
+        complete: () => {
+          controller.abort();
+          return finish.promise;
+        },
+      },
+    },
+  });
+  await expect(
+    client.get(url, { signal: controller.signal }),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  finish.resolve();
+});
+
+test('no remote cooldown read can age a local slot between admission and dispatch', async () => {
+  let admitted = false;
+  const store = {
+    ...rollingStore(1, 10000),
+    acquire: async () => {
+      admitted = true;
+      return true;
+    },
+    getCooldown: async () => {
+      if (admitted) throw new Error('late remote read');
+      return undefined;
+    },
+  };
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn: async () => Response.json({ ok: true }),
+    rateLimit: { store, pacer: new InMemoryResponsePacer() },
+  });
+  await expect(client.get(url)).resolves.toEqual({ ok: true });
+});
+
+for (const mode of ['abort', 'timeout'] as const) {
+  test(`a stalled local admission releases its paced reservation on ${mode}`, async () => {
+    const started = deferred<void>();
+    const gate = deferred<boolean>();
+    const cancel = mock(() => {});
+    const record = mock(async () => {});
+    const controller = new AbortController();
+    const fetchFn = mock(async () => Response.json({}));
+    const pending = () => {
+      started.resolve();
+      return gate.promise;
+    };
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: {
+        store: {
+          ...rollingStore(5, 60000),
+          acquire: mode === 'abort' ? pending : undefined,
+          canProceed: pending,
+          record,
+        },
+        pacer: { acquire: () => 0, complete: () => {}, cancel },
+        maxWaitTime: mode === 'abort' ? 1000 : 5,
+      },
+    });
+    const request = client.get(url, { signal: controller.signal });
+    await started.promise;
+    if (mode === 'abort') {
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    } else await expect(request).rejects.toThrow('maxWaitTime');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    gate.resolve(true);
+    await gate.promise;
+    expect(record).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+}
+
+test('overflowing reset times cannot overshadow a valid cooldown', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const headers = {
+      RateLimit: '"burst";r=0;t=60, "invalid";r=0;t=' + '9'.repeat(307),
+      'Retry-After': '9'.repeat(15),
+      'RateLimit-Reset': '9'.repeat(15),
+    };
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn: async () => Response.json({}, { headers }),
+    });
+    await client.get(url);
+    await expect(client.get(url)).rejects.toThrow('60000ms');
+    clock.mockReturnValue(61001);
+    await client.get(url);
+  } finally {
+    clock.mockRestore();
+  }
 });
