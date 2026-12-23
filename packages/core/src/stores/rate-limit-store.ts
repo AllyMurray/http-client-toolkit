@@ -42,10 +42,22 @@ export const AdaptiveConfigSchema = z
  */
 export type AdaptiveConfig = z.infer<typeof AdaptiveConfigSchema>;
 
+/** The window actually charged by a successful atomic admission. */
+export interface RateLimitGrant {
+  /** Exclusive expiry of this charge, determined at the write, not at acknowledgement. */
+  resetTime: Date;
+}
+
 /**
  * Interface for rate limiting API requests per resource
  */
 export interface RateLimitStore {
+  /**
+   * Atomically charge one request and report its window, or return false
+   * without charging. Clients prefer this over acquire when implemented.
+   */
+  acquireWithWindow?(resource: string): Promise<RateLimitGrant | false>;
+
   /**
    * Atomically acquire capacity for a request if the implementation supports it.
    * When present and returning true, callers should treat the request as already
@@ -119,6 +131,11 @@ export interface RateLimitStore {
  * Enhanced interface for adaptive rate limiting stores with priority support
  */
 export interface AdaptiveRateLimitStore extends RateLimitStore {
+  acquireWithWindow?(
+    resource: string,
+    priority?: RequestPriority,
+  ): Promise<RateLimitGrant | false>;
+
   /**
    * Atomically acquire capacity for a request if the implementation supports it.
    */

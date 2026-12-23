@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'bun:test';
+import {
+  spyOn,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  vi,
+} from 'bun:test';
 import fs from 'fs';
 import path from 'path';
 import type { RateLimitConfig } from '@http-client-toolkit/core';
@@ -10,6 +18,32 @@ describe('SQLiteRateLimitStore', () => {
   const testDbPath = path.join(__dirname, 'test-rate-limit.db');
   const defaultConfig: RateLimitConfig = { limit: 5, windowMs: 1000 };
 
+  it('releases the slot at the exact expiry reported by the store', async () => {
+    const clock = spyOn(Date, 'now').mockReturnValue(1800000000000);
+    try {
+      store.setResourceConfig('receipt', { limit: 1, windowMs: 999.5 });
+      expect(await store.acquireWithWindow('receipt')).toEqual({
+        resetTime: new Date(1800000001000),
+      });
+      clock.mockReturnValue(1800000000999);
+      expect(await store.acquireWithWindow('receipt')).toBe(false);
+      clock.mockReturnValue(1800000001000);
+      expect(await store.acquireWithWindow('receipt')).toEqual({
+        resetTime: new Date(1800000002000),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('returns the expiry of the recorded charge and refuses a second charge', async () => {
+    store.setResourceConfig('receipt', { limit: 1, windowMs: 12345 });
+    const before = Date.now();
+    const grant = await store.acquireWithWindow('receipt');
+    if (!grant) throw new Error('expected a grant');
+    expect(grant.resetTime.getTime()).toBeGreaterThanOrEqual(before + 12345);
+    expect(grant.resetTime.getTime()).toBeLessThanOrEqual(Date.now() + 12345);
+    expect(await store.acquireWithWindow('receipt')).toBe(false);
+  });
   it('applies the client default to unconfigured resources', async () => {
     store.setResourceConfig('custom', { limit: 10, windowMs: 5000 });
     store.setResourceConfig('__default__', { limit: 3, windowMs: 1000 });

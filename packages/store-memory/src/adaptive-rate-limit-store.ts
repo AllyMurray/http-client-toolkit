@@ -2,6 +2,7 @@ import {
   AdaptiveConfigSchema,
   type AdaptiveRateLimitStore as IAdaptiveRateLimitStore,
   type RequestPriority,
+  type RateLimitGrant,
   type RateLimitConfig,
   DEFAULT_RATE_LIMIT,
   AdaptiveCapacityCalculator,
@@ -43,9 +44,15 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<boolean> {
+    return (await this.acquireWithWindow(resource, priority)) !== false;
+  }
+
+  async acquireWithWindow(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): Promise<RateLimitGrant | false> {
     if (!this.hasCapacity(resource, priority)) return false;
-    this.recordNow(resource, priority);
-    return true;
+    return this.recordNow(resource, priority);
   }
 
   async canProceed(
@@ -93,12 +100,12 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<void> {
-    return this.recordNow(resource, priority);
+    this.recordNow(resource, priority);
   }
   private recordNow(
     resource: string,
     priority: RequestPriority = 'background',
-  ): void {
+  ): RateLimitGrant {
     const metrics = this.getOrCreateActivityMetrics(resource);
     const now = Date.now();
 
@@ -114,6 +121,11 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     metrics.userActivityTrend = this.capacityCalculator.calculateActivityTrend(
       metrics.recentUserRequests,
     );
+    return {
+      resetTime: new Date(
+        Math.ceil(now + this.getResourceConfig(resource).windowMs),
+      ),
+    };
   }
 
   async getStatus(resource: string): Promise<{
@@ -146,7 +158,7 @@ export class AdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
         capacity.userReserved -
         currentUserUsage +
         (capacity.backgroundMax - currentBackgroundUsage),
-      resetTime: new Date(Date.now() + config.windowMs),
+      resetTime: new Date(Math.ceil(Date.now() + config.windowMs)),
       limit: this.getResourceLimit(resource),
       adaptive: {
         userReserved: capacity.userReserved,

@@ -3,12 +3,13 @@ import {
   type AdaptiveRateLimitStore as IAdaptiveRateLimitStore,
   type RequestPriority,
   type AdaptiveConfigSchema,
+  type RateLimitGrant,
   type RateLimitConfig,
   type ActivityMetrics,
   type DynamicCapacityResult,
 } from '@http-client-toolkit/core';
 import Database from 'better-sqlite3';
-import { and, eq, count, sql, lt } from 'drizzle-orm';
+import { and, eq, count, sql, lte } from 'drizzle-orm';
 import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { z } from 'zod';
 import { rateLimitTable, serverCooldownTable } from './schema.js';
@@ -78,11 +79,17 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<boolean> {
+    return (await this.acquireWithWindow(resource, priority)) !== false;
+  }
+
+  async acquireWithWindow(
+    resource: string,
+    priority: RequestPriority = 'background',
+  ): Promise<RateLimitGrant | false> {
     return this.sqlite
       .transaction(() => {
         if (!this.hasCapacity(resource, priority)) return false;
-        this.recordNow(resource, priority);
-        return true;
+        return this.recordNow(resource, priority);
       })
       .immediate();
   }
@@ -135,12 +142,12 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     resource: string,
     priority: RequestPriority = 'background',
   ): Promise<void> {
-    return this.recordNow(resource, priority);
+    this.recordNow(resource, priority);
   }
   private recordNow(
     resource: string,
     priority: RequestPriority = 'background',
-  ): void {
+  ): RateLimitGrant {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
@@ -168,6 +175,11 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
     metrics.userActivityTrend = this.capacityCalculator.calculateActivityTrend(
       metrics.recentUserRequests,
     );
+    return {
+      resetTime: new Date(
+        Math.ceil(now + this.getResourceConfig(resource).windowMs),
+      ),
+    };
   }
 
   async getStatus(resource: string): Promise<{
@@ -200,7 +212,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
         capacity.userReserved -
         currentUserUsage +
         (capacity.backgroundMax - currentBackgroundUsage),
-      resetTime: new Date(Date.now() + config.windowMs),
+      resetTime: new Date(Math.ceil(Date.now() + config.windowMs)),
       limit: this.getResourceLimit(resource),
       adaptive: {
         userReserved: capacity.userReserved,
@@ -267,7 +279,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
         `
       SELECT timestamp
       FROM rate_limits
-      WHERE resource = ? AND COALESCE(priority, 'background') = ? AND timestamp >= ?
+      WHERE resource = ? AND COALESCE(priority, 'background') = ? AND timestamp > ?
       ORDER BY timestamp
       LIMIT 1
     `,
@@ -534,7 +546,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
         `
       SELECT COUNT(*) as count
       FROM rate_limits
-      WHERE resource = ? AND priority = ? AND timestamp >= ?
+      WHERE resource = ? AND priority = ? AND timestamp > ?
     `,
       )
       .get(resource, priority, windowStart) as { count: number };
@@ -571,7 +583,7 @@ export class SqliteAdaptiveRateLimitStore implements IAdaptiveRateLimitStore {
       .where(
         and(
           eq(rateLimitTable.resource, resource),
-          lt(rateLimitTable.timestamp, windowStart),
+          lte(rateLimitTable.timestamp, windowStart),
         ),
       )
       .run();

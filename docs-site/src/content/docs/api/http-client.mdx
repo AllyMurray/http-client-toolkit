@@ -207,6 +207,14 @@ const client = new HttpClient({
 
 `InMemoryResponsePacerOptions.headroom` defaults to 0. Pass a fraction from 0 inclusive to 1 exclusive. The pacer reserves `Math.ceil(limit * headroom)` slots when a total is available. It needs remaining capacity and a future reset to begin pacing. Share an instance to coordinate clients in the same process.
 
+### Atomic store admission
+
+The client prefers `acquireWithWindow(resource, priority?)` when available. It falls back to `acquire` and then to `canProceed` plus `record` for older stores. Existing boolean `acquire` callers keep the same behaviour.
+
+A store returns `false` when blocked. On success it charges exactly one slot and returns a `RateLimitGrant` with `resetTime: Date`. Compute this exclusive expiry from the same write that reserved the slot. A later status read can describe a different window. For fixed windows use the end of the charged window. For rolling windows use the recorded timestamp plus the window duration, rounding up to the first inactive millisecond. If you subclass a built-in store to customize admission, override `acquireWithWindow` so both admission methods apply your rules.
+
+For example, a charge at 12:00:59 in a one-minute fixed window expires at 12:01:00 even when the acknowledgement arrives at 12:01:01. A write accepted at 12:01:01 instead expires at 12:02:00. The client can reuse a valid grant for the same attempt after a pacing wait. A new HTTP attempt needs its own admission.
+
 ### `ResponsePacer`
 
 Custom pacers implement `acquire` and `complete`. Both may return a promise. The client bounds the wait for each with `maxWaitTime` and honours cancellation. A cleanup failure or timeout preserves the original response or transport error. If a reservation arrives after cancellation or timeout, the client releases it.

@@ -13,6 +13,7 @@ import {
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
+  type RateLimitGrant,
   type RateLimitConfig,
   type RateLimitStore,
   DEFAULT_RATE_LIMIT,
@@ -80,7 +81,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     const hasCapacity = await this.hasCapacityInWindow(
       resource,
@@ -91,6 +92,10 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
   }
 
   async acquire(resource: string): Promise<boolean> {
+    return (await this.acquireWithWindow(resource)) !== false;
+  }
+
+  async acquireWithWindow(resource: string): Promise<RateLimitGrant | false> {
     if (this.isDestroyed) {
       throw new Error('Rate limit store has been destroyed');
     }
@@ -103,7 +108,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
     }
 
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
     const ttl = Math.ceil((now + config.windowMs) / 1000);
     const eventId = randomUUID();
     for (let attempt = 0; attempt < Math.min(config.limit, 10); attempt++) {
@@ -138,7 +143,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
           }),
         );
 
-        return true;
+        return { resetTime: new Date(Math.ceil(now + config.windowMs)) };
       } catch (error: unknown) {
         throwIfDynamoTableMissing(error, this.tableName);
 
@@ -196,7 +201,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
     const config = this.resourceConfigs.get(resource) ?? this.defaultConfig;
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     const currentRequests = await this.countRequestsInWindow(
       resource,
@@ -206,7 +211,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
 
     return {
       remaining,
-      resetTime: new Date(now + config.windowMs),
+      resetTime: new Date(Math.ceil(now + config.windowMs)),
       limit: config.limit,
     };
   }
@@ -235,7 +240,7 @@ export class DynamoDBRateLimitStore implements RateLimitStore {
     }
 
     const now = Date.now();
-    const windowStart = now - config.windowMs;
+    const windowStart = Math.floor(now - config.windowMs) + 1;
 
     const hasCapacity = await this.hasCapacityInWindow(
       resource,
