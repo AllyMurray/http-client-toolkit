@@ -118,6 +118,8 @@ export interface HttpClientRateLimitWaitEvent extends HttpClientEventBase {
   type: 'rateLimit:wait';
   resourceKey: string;
   source: HttpClientRateLimitSource;
+  /** True when the server budget is pacing attempts before exhaustion. */
+  paced?: boolean;
   waitMs: number;
   attempt?: number;
 }
@@ -126,6 +128,8 @@ export interface HttpClientRateLimitThrowEvent extends HttpClientEventBase {
   type: 'rateLimit:throw';
   resourceKey: string;
   source: HttpClientRateLimitSource;
+  /** True when the server budget is pacing attempts before exhaustion. */
+  paced?: boolean;
   waitMs?: number;
   error: Error;
   attempt?: number;
