@@ -81,7 +81,8 @@ export class InMemoryResponsePacer implements ResponsePacer {
       // Late responses must never restore already reserved capacity.
       state.available =
         state.resetAt > now ? Math.min(state.available, available) : available;
-      state.resetAt = budget.resetAt;
+      // A delayed report from an older window cannot shorten an active hold.
+      state.resetAt = Math.max(state.resetAt, budget.resetAt);
       state.nextAt = this.nextSlot(state, now);
     }
     if (!state.inFlight && state.resetAt <= now) this.windows.delete(key);

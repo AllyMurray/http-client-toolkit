@@ -88,7 +88,7 @@ Suppose the server reports a total of 100 requests, 40 remaining and 30 seconds 
 
 - `headroom` is a fraction from 0 inclusive to 1 exclusive. It defaults to 0. The reserve rounds up, so 10% of 11 reserves two requests. A reserve can consume the entire remaining allowance.
 - The pacer needs remaining capacity and a future reset. Without a total, it cannot calculate percentage headroom. Without fresh headers, an active budget remains in force until expiry.
-- Other in-flight attempts reduce available capacity. Within a window, reports can tighten the budget. Late responses cannot restore spent slots. Cache hits and deduplicated joiners spend no slots. Retries and background revalidations reserve their own.
+- Other in-flight attempts reduce available capacity. Within a window, reports can tighten the budget. Late responses cannot restore spent slots or shorten the active reset window. Cache hits and deduplicated joiners spend no slots. Retries and background revalidations reserve their own.
 - Before the first usable response and after expiry, concurrent requests can run together. Add a sliding-window store if you also need a ceiling during those periods.
 
 ## Header names and reset times
@@ -103,7 +103,7 @@ The built-in names work without configuration. Header matching is case-insensiti
 | `retryAfter`              | `Retry-After`                                                          |
 | `combined`                | `RateLimit`, for example `"default";r=8;t=30`                          |
 
-Custom names take priority in the order supplied. Each field falls back to its built-in names when custom names are absent. Individual remaining and reset fields take precedence over the combined header. Custom fetch functions must preserve the quota headers on the response they return.
+Custom names take priority in the order supplied. Each field falls back to its built-in names when custom names are absent. Individual remaining and reset fields take precedence over the combined header. Both pacing and cooldowns use the response after `responseInterceptor` runs. Preserve quota headers when replacing a response, or use the interceptor to normalise them.
 
 ```typescript
 import {
@@ -160,6 +160,8 @@ const client = new HttpClient({
 });
 ```
 
+With both controls enabled, the client checks pacing before charging a local slot for each attempt. A pacing rejection or cancelled pacing wait leaves the local allowance intact.
+
 Share a pacer instance and consistent keys across clients in one process for a shared server budget. Share the local store too if its ceiling applies to both. Keep credentials and raw query strings out of keys. Cross-process pacing requires a custom `ResponsePacer` with atomic reservations.
 
 ## Throw, wait or cancel
@@ -175,4 +177,4 @@ await client.get('https://api.example.com/items', {
 });
 ```
 
-The `rateLimit:wait` and `rateLimit:throw` events identify the source as `store`, `serverCooldown` or `responsePacer`. See the [HTTP client reference](/http-client-toolkit/api/http-client/) for all options.
+The `rateLimit:wait` and `rateLimit:throw` events keep the existing `store` and `serverCooldown` sources. Pacing events use `source: 'serverCooldown'` with `paced: true`. See the [HTTP client reference](/http-client-toolkit/api/http-client/) for all options.

@@ -40,8 +40,7 @@ export type HttpClientCacheStatus =
 export type HttpClientCacheRevalidationPhase =
   'scheduled' | 'success' | 'error' | 'notModified';
 
-export type HttpClientRateLimitSource =
-  'store' | 'serverCooldown' | 'responsePacer';
+export type HttpClientRateLimitSource = 'store' | 'serverCooldown';
 
 export interface HttpClientRequestStartEvent extends HttpClientEventBase {
   type: 'request:start';
@@ -119,6 +118,8 @@ export interface HttpClientRateLimitWaitEvent extends HttpClientEventBase {
   type: 'rateLimit:wait';
   resourceKey: string;
   source: HttpClientRateLimitSource;
+  /** True when the server budget is pacing attempts before exhaustion. */
+  paced?: boolean;
   waitMs: number;
   attempt?: number;
 }
@@ -127,6 +128,8 @@ export interface HttpClientRateLimitThrowEvent extends HttpClientEventBase {
   type: 'rateLimit:throw';
   resourceKey: string;
   source: HttpClientRateLimitSource;
+  /** True when the server budget is pacing attempts before exhaustion. */
+  paced?: boolean;
   waitMs?: number;
   error: Error;
   attempt?: number;

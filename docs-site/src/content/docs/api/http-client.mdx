@@ -177,7 +177,7 @@ Consistent across all built-in stores:
 
 ## Header-Based Rate Limiting
 
-Server cooldowns are automatic. `Retry-After` takes priority. Otherwise, a reset time triggers a cooldown on 429 or 503 responses or when remaining capacity reaches zero. A local `store` can enforce a sliding window or allocate capacity by priority. A `pacer` independently spaces attempts before exhaustion.
+Pacing and cooldowns read the same headers after the response interceptor runs. Server cooldowns are automatic. `Retry-After` takes priority. Otherwise, a reset time triggers a cooldown on 429 or 503 responses or when remaining capacity reaches zero. A local `store` can enforce a sliding window or allocate capacity by priority. A `pacer` independently spaces attempts before exhaustion.
 
 ### `RateLimitHeaderConfig`
 
@@ -209,7 +209,7 @@ const client = new HttpClient({
 
 ### `ResponsePacer`
 
-Custom pacers implement two methods. Both may return a promise.
+Custom pacers implement two methods. Both may return a promise. The client respects `maxWaitTime` and cancellation while awaiting `acquire`. If a reservation succeeds after cancellation or timeout, the client calls `complete` without a budget to release it.
 
 - `acquire(key)` atomically reserves a slot and returns zero, or returns a positive delay in milliseconds before another check.
 - `complete(key, budget?)` releases the in-flight reservation after each attempt. A `ResponseBudget` supplies `remaining`, `resetAt` in Unix milliseconds and optional `limit`. Handle an absent budget for failed attempts and responses without usable headers.

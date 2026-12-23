@@ -66,7 +66,11 @@ test('cancels a paced request and reports the wait source', async () => {
     },
     observability: {
       onEvent(event) {
-        if (event.type === 'rateLimit:wait' && event.source === 'responsePacer')
+        if (
+          event.type === 'rateLimit:wait' &&
+          event.source === 'serverCooldown' &&
+          event.paced
+        )
           controller.abort();
       },
     },
@@ -196,4 +200,212 @@ test('headroom is optional and requires a reported total', () => {
   } finally {
     clock.mockRestore();
   }
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { resolve, promise };
+}
+
+function rollingStore(limit: number, windowMs: number) {
+  const sends: Array<number> = [];
+  return {
+    acquire: mock(async () => {
+      if (sends.filter((t) => t > Date.now() - windowMs).length >= limit)
+        return false;
+      sends.push(Date.now());
+      return true;
+    }),
+    getWaitTime: async () => windowMs,
+    canProceed: async () => true,
+    record: async () => {},
+    getStatus: async () => ({ remaining: 0, limit, resetTime: new Date() }),
+    reset: async () => {
+      sends.length = 0;
+    },
+  };
+}
+
+test('a paced rejection leaves the rolling store slot for the next eligible send', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const store = rollingStore(2, 60_000);
+    const fetchFn = mock(async () =>
+      Response.json({}, { headers: { RateLimit: 'r=1;t=10' } }),
+    );
+    const client = new HttpClient({
+      name: 'sdk',
+      rateLimit: { store, pacer: new InMemoryResponsePacer() },
+      fetchFn,
+    });
+    await client.get(url);
+    await expect(client.get(url)).rejects.toThrow('5000ms');
+    clock.mockReturnValue(6000);
+    await client.get(url);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(store.acquire).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a slow pacing acquisition cannot age a local reservation before dispatch', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const started = deferred<void>();
+    const gate = deferred<number>();
+    const store = rollingStore(1, 10_000);
+    const fetchFn = mock(async () => Response.json({}));
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: {
+        store,
+        pacer: {
+          acquire: mock(
+            (): number | Promise<number> => 0,
+          ).mockImplementationOnce(() => {
+            started.resolve();
+            return gate.promise;
+          }),
+          complete: () => {},
+        },
+      },
+    });
+    const first = client.get(url);
+    await started.promise;
+    clock.mockReturnValue(11001);
+    await client.get(url);
+    gate.resolve(0);
+    await expect(first).rejects.toThrow('Rate limit exceeded');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('intercepted cooldowns block new and pending acquisitions before completion resolves', async () => {
+  const gate = deferred<number>();
+  const acquiring = deferred<void>();
+  const finishing = deferred<void>();
+  const release = deferred<void>();
+  const complete = mock(
+    (_key: string, budget?: ResponseBudget): void | Promise<void> => {
+      if (budget) {
+        finishing.resolve();
+        return release.promise;
+      }
+    },
+  );
+  const fetchFn = mock(async () => Response.json({}));
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn,
+    responseInterceptor: () =>
+      Response.json(
+        {},
+        {
+          status: 429,
+          headers: { 'Retry-After': '10', RateLimit: 'r=4;t=20' },
+        },
+      ),
+    rateLimit: {
+      pacer: {
+        acquire: mock((): number | Promise<number> => 0).mockImplementationOnce(
+          () => {
+            acquiring.resolve();
+            return gate.promise;
+          },
+        ),
+        complete,
+      },
+    },
+  });
+  const pending = client.get(url);
+  await acquiring.promise;
+  const throttled = client.get(url);
+  await finishing.promise;
+  expect(complete.mock.calls[0]?.[1]?.remaining).toBe(4);
+  gate.resolve(0);
+  await expect(pending).rejects.toThrow('Rate limit exceeded');
+  await expect(client.get(url)).rejects.toThrow('Rate limit exceeded');
+  release.resolve();
+  await expect(throttled).rejects.toThrow();
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(complete).toHaveBeenCalledTimes(2);
+});
+
+for (const mode of ['abort', 'timeout'] as const) {
+  test(`pending acquisition respects ${mode} and releases a late reservation`, async () => {
+    const started = deferred<void>();
+    const gate = deferred<number>();
+    const complete = mock(() => {});
+    const store = rollingStore(1, 1000);
+    const controller = new AbortController();
+    const fetchFn = mock(async () => Response.json({}));
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: {
+        store,
+        maxWaitTime: mode === 'abort' ? 1000 : 5,
+        pacer: {
+          acquire: () => {
+            started.resolve();
+            return gate.promise;
+          },
+          complete,
+        },
+      },
+    });
+    const request = client.get(url, { signal: controller.signal });
+    await started.promise;
+    if (mode === 'abort') {
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    } else await expect(request).rejects.toThrow('maxWaitTime');
+    expect(complete).not.toHaveBeenCalled();
+    gate.resolve(0);
+    await gate.promise;
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(store.acquire).not.toHaveBeenCalled();
+  });
+}
+
+test('late reports cannot shorten the active reset horizon', () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const pacer = new InMemoryResponsePacer();
+    pacer.acquire('key');
+    pacer.acquire('key');
+    pacer.complete('key', { remaining: 1, resetAt: 12000 });
+    pacer.complete('key', { remaining: 9, resetAt: 6000 });
+    clock.mockReturnValue(6000);
+    expect(pacer.acquire('key')).toBe(6000);
+    clock.mockReturnValue(12000);
+    expect(pacer.acquire('key')).toBe(0);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a failed external acquisition propagates without releasing an unowned slot', async () => {
+  const complete = mock(() => {});
+  const client = new HttpClient({
+    name: 'sdk',
+    rateLimit: {
+      pacer: {
+        acquire: async () => {
+          throw new Error('reservation failed');
+        },
+        complete,
+      },
+    },
+  });
+  await expect(client.get(url)).rejects.toThrow('reservation failed');
+  expect(complete).not.toHaveBeenCalled();
 });

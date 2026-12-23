@@ -2,6 +2,7 @@ import {
   HttpClient,
   AdaptiveConfigSchema,
   type CacheStore,
+  type HttpClientRateLimitSource,
 } from '@http-client-toolkit/core';
 import { InMemoryCacheStore } from '@http-client-toolkit/store-memory';
 import { createSQLiteStores } from '@http-client-toolkit/store-sqlite';
@@ -10,6 +11,13 @@ import {
   createDashboardHandler,
   type DashboardOptions,
 } from '@http-client-toolkit/dashboard';
+
+// Existing exhaustive event handlers must keep compiling when pacing is added.
+const sourceLabels: Record<HttpClientRateLimitSource, string> = {
+  store: 'Local',
+  serverCooldown: 'Server',
+};
+void sourceLabels;
 
 const cache: CacheStore<{ id: number }> = new InMemoryCacheStore<{
   id: number;
