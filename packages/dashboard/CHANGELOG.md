@@ -1,5 +1,12 @@
 # @http-client-toolkit/dashboard
 
+## 5.2.0
+
+### Patch Changes
+
+- Updated dependencies [1d984b4]
+  - @http-client-toolkit/core@5.2.0
+
 ## 5.1.0
 
 ### Patch Changes
