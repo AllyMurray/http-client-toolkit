@@ -1,5 +1,16 @@
 # @http-client-toolkit/store-dynamodb
 
+## 5.2.0
+
+### Minor Changes
+
+- 1d984b4: Add optional `acquireWithWindow` to report the expiry of the actual rate limit charge. Use it to avoid duplicate charges when admission or pacing spans a window boundary. Existing boolean `acquire` calls remain supported.
+
+### Patch Changes
+
+- Updated dependencies [1d984b4]
+  - @http-client-toolkit/core@5.2.0
+
 ## 5.1.0
 
 ### Patch Changes
