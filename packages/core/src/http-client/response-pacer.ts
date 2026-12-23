@@ -7,8 +7,12 @@ export interface ResponseBudget {
 
 /** A shared implementation must reserve each slot atomically. */
 export interface ResponsePacer {
+  /** Optional non-consuming preview. Defers acquisition until the local store admits the attempt. */
+  getWaitTime?(key: string): number;
   /** Return zero to reserve an attempt, or milliseconds to wait before rechecking. */
   acquire(key: string): number | Promise<number>;
+  /** Release a reservation when dispatch is cancelled. Defaults to complete(key). */
+  cancel?(key: string): void | Promise<void>;
   /** Complete a reservation, including failures and responses without usable headers. */
   complete(key: string, budget?: ResponseBudget): void | Promise<void>;
 }
@@ -41,6 +45,10 @@ export class InMemoryResponsePacer implements ResponsePacer {
     if (!Number.isFinite(headroom) || headroom < 0 || headroom >= 1) {
       throw new RangeError('headroom must be in [0, 1)');
     }
+  }
+
+  getWaitTime(key: string): number {
+    return Math.max(0, (this.windows.get(key)?.nextAt ?? 0) - Date.now());
   }
 
   acquire(key: string): number {

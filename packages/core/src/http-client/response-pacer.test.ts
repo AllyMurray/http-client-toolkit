@@ -409,3 +409,213 @@ test('a failed external acquisition propagates without releasing an unowned slot
   await expect(client.get(url)).rejects.toThrow('reservation failed');
   expect(complete).not.toHaveBeenCalled();
 });
+
+test('a cooldown published during local admission prevents dispatch', async () => {
+  const store = rollingStore(3, 60_000);
+  const gate = deferred<boolean>();
+  const started = deferred<void>();
+  store.acquire.mockImplementationOnce(() => {
+    started.resolve();
+    return gate.promise;
+  });
+  const fetchFn = mock(async () =>
+    Response.json({}, { status: 429, headers: { 'Retry-After': '60' } }),
+  );
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn,
+    rateLimit: { store, pacer: new InMemoryResponsePacer() },
+  });
+  const stalled = client.get(url);
+  await started.promise;
+  await expect(client.get(url)).rejects.toThrow();
+  gate.resolve(true);
+  await expect(stalled).rejects.toThrow('Rate limit exceeded');
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+test('simultaneous local admissions cannot dispatch two attempts in one paced slot', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const store = rollingStore(10, 60_000);
+    const fetchFn = mock(async () =>
+      Response.json({}, { headers: { RateLimit: 'r=2;t=9' } }),
+    );
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: { store, pacer: new InMemoryResponsePacer() },
+    });
+    await client.get(url);
+    const gate = deferred<boolean>();
+    const waiting = deferred<void>();
+    const both = deferred<void>();
+    store.acquire
+      .mockImplementationOnce(() => {
+        waiting.resolve();
+        return gate.promise;
+      })
+      .mockImplementationOnce(() => {
+        both.resolve();
+        return gate.promise;
+      });
+    clock.mockReturnValue(4000);
+    const first = client.get(url);
+    await waiting.promise;
+    clock.mockReturnValue(7000);
+    const second = client.get(url);
+    await both.promise;
+    clock.mockReturnValue(7100);
+    gate.resolve(true);
+    const results = await Promise.allSettled([first, second]);
+    expect(results.map((r) => r.status).sort()).toEqual([
+      'fulfilled',
+      'rejected',
+    ]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('local rejection leaves the last server slot available', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const store = rollingStore(2, 60_000);
+    const fetchFn = mock(async () =>
+      Response.json({}, { headers: { RateLimit: 'r=1;t=10' } }),
+    );
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: { store, pacer: new InMemoryResponsePacer() },
+    });
+    await client.get(url);
+    clock.mockReturnValue(6000);
+    store.acquire.mockResolvedValueOnce(false);
+    await expect(client.get(url)).rejects.toThrow('Rate limit exceeded');
+    clock.mockReturnValue(6001);
+    await client.get(url);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a custom reservation can be cancelled separately from a sent attempt', async () => {
+  const store = rollingStore(0, 1000);
+  const cancel = mock(() => {});
+  const complete = mock(() => {});
+  const client = new HttpClient({
+    name: 'sdk',
+    rateLimit: { store, pacer: { acquire: () => 0, cancel, complete } },
+  });
+  await expect(client.get(url)).rejects.toThrow('Rate limit exceeded');
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(complete).not.toHaveBeenCalled();
+});
+
+for (const mode of ['abort', 'timeout'] as const) {
+  test(`pending completion respects ${mode} without waiting for cleanup`, async () => {
+    const started = deferred<void>();
+    const finish = deferred<void>();
+    const controller = new AbortController();
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn: async () => Response.json({ ok: true }),
+      rateLimit: {
+        maxWaitTime: mode === 'abort' ? 1000 : 5,
+        pacer: {
+          acquire: () => 0,
+          complete: () => {
+            started.resolve();
+            return finish.promise;
+          },
+        },
+      },
+    });
+    const request = client.get(url, { signal: controller.signal });
+    await started.promise;
+    if (mode === 'abort') {
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    } else await expect(request).resolves.toEqual({ ok: true });
+    finish.resolve();
+  });
+}
+
+test('cleanup errors never replace the original result or abort', async () => {
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn: mock(async () =>
+      Response.json({ ok: true }),
+    ).mockRejectedValueOnce(new DOMException('original', 'AbortError')),
+    rateLimit: {
+      pacer: {
+        acquire: () => 0,
+        complete: async () => {
+          throw new TypeError('backend failed');
+        },
+      },
+    },
+  });
+  await expect(client.get(url)).rejects.toMatchObject({
+    name: 'AbortError',
+    message: 'original',
+  });
+  await expect(client.get(url)).resolves.toEqual({ ok: true });
+});
+
+test('combined quota policies keep each remaining count with its own reset', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const budgets: Array<ResponseBudget | undefined> = [];
+    for (const value of [
+      '"burst";r=3, "daily";r=0;t=60',
+      '"burst";r=0;t=60, "daily";r=3;t=7200',
+      '"quoted,policy;r=0;t=250";r=1;t=10, "daily";r=9;t=100',
+      '"burst";r=3, "daily";t=60',
+    ]) {
+      const client = new HttpClient({
+        name: 'sdk',
+        fetchFn: async () =>
+          Response.json({}, { headers: { RateLimit: value } }),
+        rateLimit: {
+          pacer: {
+            acquire: () => 0,
+            complete: (_, b) => {
+              budgets.push(b);
+            },
+          },
+        },
+      });
+      await client.get(url);
+    }
+    expect(budgets).toEqual([
+      { remaining: 0, resetAt: 61000, limit: undefined },
+      { remaining: 0, resetAt: 61000, limit: undefined },
+      { remaining: 9, resetAt: 101000, limit: undefined },
+      undefined,
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a dispatch delay requires fresh local admission after waiting', async () => {
+  const store = rollingStore(3, 60_000);
+  const acquire = mock(() => 0).mockReturnValueOnce(2);
+  const fetchFn = mock(async () => Response.json({}));
+  const client = new HttpClient({
+    name: 'sdk',
+    fetchFn,
+    rateLimit: {
+      store,
+      throw: false,
+      pacer: { getWaitTime: () => 0, acquire, complete: () => {} },
+    },
+  });
+  await client.get(url);
+  expect(store.acquire).toHaveBeenCalledTimes(2);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});

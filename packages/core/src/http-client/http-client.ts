@@ -730,15 +730,32 @@ export class HttpClient implements HttpClientContract {
       return {};
     }
 
-    const remainingMatch = value.match(/(?:^|[;,])\s*r\s*=\s*(\d+)/i);
-    const resetMatch = value.match(/(?:^|[;,])\s*t\s*=\s*(\d+)/i);
-
-    return {
-      remaining: remainingMatch
-        ? this.parseIntegerHeader(remainingMatch[1])
-        : undefined,
-      resetMs: resetMatch ? Number(resetMatch[1]) * 1000 : undefined,
-    };
+    // Parameter-looking text and commas inside quoted policy names are data.
+    const members = value.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(',');
+    let selected: { remaining?: number; resetMs?: number } = {};
+    let longestInterval = -1;
+    for (const member of members) {
+      const remaining = this.parseIntegerHeader(
+        member.match(/(?:^|;)\s*r\s*=\s*(\d+)\s*(?:;|$)/i)?.[1],
+      );
+      const seconds = this.parseIntegerHeader(
+        member.match(/(?:^|;)\s*t\s*=\s*(\d+)\s*(?:;|$)/i)?.[1],
+      );
+      const resetMs = seconds === undefined ? undefined : seconds * 1000;
+      if (members.length === 1) return { remaining, resetMs };
+      if (remaining === undefined || !resetMs) continue;
+      // Prefer exhausted policies, then the most restrictive complete pair.
+      const interval = resetMs / (remaining + 1);
+      if (
+        remaining === 0
+          ? selected.remaining !== 0 || interval > longestInterval
+          : selected.remaining !== 0 && interval > longestInterval
+      ) {
+        selected = { remaining, resetMs };
+        longestInterval = interval;
+      }
+    }
+    return selected;
   }
 
   private readRateLimitHints(headers: Headers | Record<string, unknown>) {
@@ -789,12 +806,50 @@ export class HttpClient implements HttpClientContract {
     } catch (error) {
       // A remote reservation may still succeed after the caller has left.
       void pending
-        .then((delay) => (delay === 0 ? pacer.complete(scope) : undefined))
+        .then((delay) =>
+          delay === 0 ? this.cancelPacer(pacer, scope) : undefined,
+        )
         .catch(() => undefined);
       throw error;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private cancelPacer(pacer: ResponsePacer, key: string) {
+    return pacer.cancel ? pacer.cancel(key) : pacer.complete(key);
+  }
+
+  /** Cleanup runs once. Its failure must never replace the transport result. */
+  private async finishPacer(
+    pacer: ResponsePacer,
+    key: string,
+    sent: boolean,
+    budget: ResponseBudget | undefined,
+    signal: AbortSignal | undefined,
+    succeeded: boolean,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = sent
+        ? pacer.complete(key, budget)
+        : this.cancelPacer(pacer, key);
+      if (pending) {
+        if (!succeeded) {
+          void pending.catch(() => undefined);
+          return;
+        }
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.options.maxWaitTime);
+        });
+        await waitForJob(Promise.race([pending, timeout]), signal);
+      }
+    } catch {
+      // Preserve the original result even if a custom backend fails to release.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (succeeded) signal?.throwIfAborted();
   }
 
   private async fetchAttempt(
@@ -806,22 +861,48 @@ export class HttpClient implements HttpClientContract {
     send: () => Promise<Response>,
   ): Promise<Response> {
     const pacer = this.options.pacer;
-    if (pacer)
-      await this.enforceServerCooldown(
-        url,
-        signal,
-        attempt > 1,
-        context,
-        pacer,
-      );
+    const store = this.stores.rateLimit;
+    const preview = !!(pacer?.getWaitTime && store);
+    const retry = attempt > 1;
+    let reserved = false;
+    let sent = false;
+    let succeeded = false;
     let budget: ResponseBudget | undefined;
     try {
       if (pacer) {
-        // Only charge the local window once pacing has admitted this attempt.
-        // A cooldown may have appeared while a remote acquisition was pending.
-        await this.reserveRequest(url, priority, context, signal, attempt > 1);
+        // Preview without spending quota while a local admission may still block.
+        await this.enforceServerCooldown(
+          url,
+          signal,
+          retry,
+          context,
+          pacer,
+          preview,
+        );
+        reserved = !preview;
+        const startedAt = Date.now();
+        for (;;) {
+          await this.reserveRequest(url, priority, context, signal, retry);
+          if (!store) break;
+          // Store admission may have raced another dispatch or a new cooldown.
+          // After a wait we need fresh local admission, not an aged slot.
+          const decision = await this.enforceServerCooldown(
+            url,
+            signal,
+            retry,
+            context,
+            preview ? pacer : undefined,
+            false,
+            startedAt,
+          );
+          if (decision !== 'retry') {
+            reserved = true;
+            break;
+          }
+        }
         signal?.throwIfAborted();
       }
+      sent = true;
       let response = await send();
       if (this.options.responseInterceptor) {
         response = await this.options.responseInterceptor(response, url);
@@ -833,10 +914,18 @@ export class HttpClient implements HttpClientContract {
         context,
         attempt,
       );
+      succeeded = true;
       return response;
     } finally {
-      // Publish cooldowns before yielding to a potentially slow shared pacer.
-      if (pacer) await pacer.complete(context.resourceKey, budget);
+      if (pacer && reserved)
+        await this.finishPacer(
+          pacer,
+          context.resourceKey,
+          sent,
+          budget,
+          signal,
+          succeeded,
+        );
     }
   }
 
@@ -931,9 +1020,11 @@ export class HttpClient implements HttpClientContract {
     forceWait = false,
     eventContext?: RequestEventContext,
     pacer?: ResponsePacer,
-  ): Promise<void> {
+    preview = false,
+    dispatchStartedAt?: number,
+  ): Promise<void | 'retry'> {
     const scope = eventContext?.resourceKey ?? this.resolveRateLimitKey(url);
-    const startedAt = Date.now();
+    const startedAt = dispatchStartedAt ?? Date.now();
 
     // Re-check cooldown after each sleep so we never proceed while a server
     // cooldown is still active. This avoids bypassing limits when cooldown
@@ -945,12 +1036,14 @@ export class HttpClient implements HttpClientContract {
       if (waitMs <= 0) {
         if (cooldownUntil) await this.removeCooldown(scope);
         if (!pacer) return;
-        waitMs = await this.acquirePacer(
-          pacer,
-          scope,
-          this.options.maxWaitTime - (Date.now() - startedAt),
-          signal,
-        );
+        waitMs = preview
+          ? pacer.getWaitTime!(scope)
+          : await this.acquirePacer(
+              pacer,
+              scope,
+              this.options.maxWaitTime - (Date.now() - startedAt),
+              signal,
+            );
         if (waitMs === 0) return;
         if (!Number.isFinite(waitMs) || waitMs < 0)
           throw new RangeError('Invalid response pacer delay');
@@ -1008,6 +1101,7 @@ export class HttpClient implements HttpClientContract {
         });
       }
       await wait(waitDurationMs, signal);
+      if (dispatchStartedAt !== undefined) return 'retry';
     }
   }
 
