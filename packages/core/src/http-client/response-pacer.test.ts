@@ -761,3 +761,42 @@ test('overflowing reset times cannot overshadow a valid cooldown', async () => {
     clock.mockRestore();
   }
 });
+
+for (const sharedPacer of [true, false]) {
+  test(`a sibling client publishing a cooldown during admission blocks dispatch (publisher paced: ${sharedPacer})`, async () => {
+    const gate = deferred<boolean>();
+    const started = deferred<void>();
+    const pacer = new InMemoryResponsePacer();
+    let until: number | undefined;
+    const store = {
+      ...rollingStore(3, 60000),
+      getCooldown: async () => until,
+      setCooldown: async (_key: string, value: number) => {
+        until = value;
+      },
+    };
+    store.acquire.mockImplementationOnce(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    const fetchFn = mock(async () =>
+      Response.json({}, { status: 429, headers: { 'Retry-After': '60' } }),
+    );
+    const publisher = new HttpClient({
+      name: 'publisher',
+      fetchFn,
+      rateLimit: { store, pacer: sharedPacer ? pacer : undefined },
+    });
+    const client = new HttpClient({
+      name: 'sdk',
+      fetchFn,
+      rateLimit: { store, pacer },
+    });
+    const stalled = client.get(url);
+    await started.promise;
+    await expect(publisher.get(url)).rejects.toMatchObject({ statusCode: 429 });
+    gate.resolve(true);
+    await expect(stalled).rejects.toThrow('Rate limit exceeded');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+}

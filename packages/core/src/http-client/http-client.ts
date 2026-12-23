@@ -299,6 +299,10 @@ export {
 
 class NetworkFailure extends TypeError {}
 
+// A shared store may publish a cooldown while a sibling client awaits admission.
+// Weak keys tie the synchronous guard's lifetime to the backing store.
+const storeCooldowns = new WeakMap<RateLimitStore, Map<string, number>>();
+
 export class HttpClient implements HttpClientContract {
   public readonly name: string;
   public readonly stores: HttpClientStores;
@@ -337,6 +341,12 @@ export class HttpClient implements HttpClientContract {
       dedupe: options.dedupe,
       rateLimit: options.rateLimit?.store,
     };
+    const rateStore = this.stores.rateLimit;
+    if (rateStore && options.rateLimit?.pacer) {
+      this.serverCooldowns =
+        storeCooldowns.get(rateStore) ?? this.serverCooldowns;
+      storeCooldowns.set(rateStore, this.serverCooldowns);
+    }
     this.options = {
       fetchFn: options.fetchFn,
       requestInterceptor: options.requestInterceptor,
@@ -993,12 +1003,11 @@ export class HttpClient implements HttpClientContract {
 
     // Keep a synchronous dispatch guard even when a remote store persists
     // cooldowns. A second network read after admission could age the local slot.
-    if (this.options.pacer || !this.stores.rateLimit?.setCooldown) {
-      this.serverCooldowns.set(
-        scope,
-        Math.max(this.serverCooldowns.get(scope) ?? 0, cooldownUntilMs),
-      );
-    }
+    const store = this.stores.rateLimit;
+    const guard = store?.setCooldown
+      ? storeCooldowns.get(store)
+      : this.serverCooldowns;
+    guard?.set(scope, Math.max(guard.get(scope) ?? 0, cooldownUntilMs));
     await this.stores.rateLimit?.setCooldown?.(scope, cooldownUntilMs);
 
     if (eventContext) {
