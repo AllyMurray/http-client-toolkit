@@ -44,6 +44,17 @@ Every store is optional. Use only what you need.
 
 Requires Node.js >= 22. Developing this repository requires Node.js >= 26.13 and the Bun version pinned in `package.json`.
 
+## Rate limiting
+
+| Goal                             | Configuration                                                                     |
+| -------------------------------- | --------------------------------------------------------------------------------- |
+| Honour server cooldowns          | Automatic with `Retry-After` or applicable reset headers                          |
+| Enforce a rolling request cap    | Set `rateLimit.store` to an `InMemoryRateLimitStore`                              |
+| Prioritise interactive work      | Use an `AdaptiveRateLimitStore` and pass request priorities                       |
+| Pace requests from server quotas | Set `rateLimit.pacer` to `new InMemoryResponsePacer({ headroom: 0.1 })` from core |
+
+Pacing is optional and works alongside a store. Set `rateLimit.throw` to `false` to wait for capacity. See the [rate limiting guide](https://allymurray.github.io/http-client-toolkit/guides/rate-limiting/) for examples, header aliases and reset formats.
+
 ## Development
 
 ```bash

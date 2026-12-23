@@ -48,15 +48,17 @@ new HttpClient(options);
 
 #### `rateLimit` Options (`HttpClientRateLimitOptions`)
 
-| Property            | Type                                       | Default    | Description                                                                        |
-| ------------------- | ------------------------------------------ | ---------- | ---------------------------------------------------------------------------------- |
-| `store`             | `RateLimitStore \| AdaptiveRateLimitStore` | —          | Rate limit store instance (optional — server cooldown logic works without a store) |
-| `throw`             | `boolean`                                  | `true`     | Throw when rate limited vs. wait                                                   |
-| `maxWaitTime`       | `number`                                   | `60000`    | Max wait time in ms before throwing                                                |
-| `headers`           | `RateLimitHeaderConfig`                    | defaults   | Configure standard/custom header names                                             |
-| `resourceExtractor` | `(url: string) => string`                  | URL origin | Deprecated. Use `resourceKeyResolver` instead                                      |
-| `configs`           | `RateLimitConfigMap`                       | —          | Per-resource rate limit configurations                                             |
-| `defaultConfig`     | `RateLimitConfig`                          | —          | Fallback rate limit config when no per-resource config matches                     |
+| Property            | Type                                                                     | Default    | Description                                                                        |
+| ------------------- | ------------------------------------------------------------------------ | ---------- | ---------------------------------------------------------------------------------- |
+| `store`             | `RateLimitStore \| AdaptiveRateLimitStore`                               | —          | Rate limit store instance (optional — server cooldown logic works without a store) |
+| `throw`             | `boolean`                                                                | `true`     | Throw when rate limited vs. wait                                                   |
+| `maxWaitTime`       | `number`                                                                 | `60000`    | Max wait time in ms before throwing                                                |
+| `pacer`             | `ResponsePacer`                                                          | Off        | Space attempts using the server's remaining budget and reset time                  |
+| `resetFormat`       | `'auto'`, `'epoch-seconds'`, `'epoch-milliseconds'` or `'delay-seconds'` | `'auto'`   | Units for individual reset headers                                                 |
+| `headers`           | `RateLimitHeaderConfig`                                                  | defaults   | Check custom aliases before built-in names                                         |
+| `resourceExtractor` | `(url: string) => string`                                                | URL origin | Deprecated. Use `resourceKeyResolver` instead                                      |
+| `configs`           | `RateLimitConfigMap`                                                     | —          | Per-resource rate limit configurations                                             |
+| `defaultConfig`     | `RateLimitConfig`                                                        | —          | Fallback rate limit config when no per-resource config matches                     |
 
 `resourceKeyResolver` applies everywhere the client performs rate-limit accounting, including store checks and server cooldowns. `rateLimit.resourceExtractor` is deprecated, retained for compatibility, and only used when `resourceKeyResolver` is not provided.
 
@@ -76,13 +78,13 @@ The `url` must be an absolute URL (e.g. `https://api.example.com/items`).
 
 **Request Options**
 
-| Property   | Type                                                                  | Default        | Description                                                                                                                                                                            |
-| ---------- | --------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `signal`   | `AbortSignal`                                                         | —              | Cancels wait + request when aborted                                                                                                                                                    |
-| `priority` | `'user' \| 'background'`                                              | `'background'` | Used by adaptive rate-limit stores                                                                                                                                                     |
-| `headers`  | `Record<string, string>`                                              | —              | Custom headers sent with the request; also used for Vary-based cache matching                                                                                                          |
-| `retry`    | `RetryOptions \| false`                                               | —              | Per-request retry override. Pass `false` to disable retries for this request                                                                                                           |
-| `cache`    | `PerRequestCacheOptions`                                              | —              | Per-request cache options. `ttl` overrides constructor TTL; `overrides` are shallow-merged with constructor-level; `tags` associates the cached entry with tags for later invalidation |
+| Property   | Type                     | Default        | Description                                                                                                                                                                            |
+| ---------- | ------------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signal`   | `AbortSignal`            | —              | Cancels wait + request when aborted                                                                                                                                                    |
+| `priority` | `'user' \| 'background'` | `'background'` | Used by adaptive rate-limit stores                                                                                                                                                     |
+| `headers`  | `Record<string, string>` | —              | Custom headers sent with the request; also used for Vary-based cache matching                                                                                                          |
+| `retry`    | `RetryOptions \| false`  | —              | Per-request retry override. Pass `false` to disable retries for this request                                                                                                           |
+| `cache`    | `PerRequestCacheOptions` | —              | Per-request cache options. `ttl` overrides constructor TTL; `overrides` are shallow-merged with constructor-level; `tags` associates the cached entry with tags for later invalidation |
 
 ## Request Flow
 
@@ -143,8 +145,8 @@ promise is detached. Observers cannot change the request result or thrown error.
 | `cache:revalidate`   | Foreground or background cache revalidation is scheduled, succeeds, returns 304, or errors         |
 | `dedupe:owner`       | This caller owns the upstream request for a dedupe key                                             |
 | `dedupe:join`        | This caller joins or receives an existing deduped request result                                   |
-| `rateLimit:wait`     | The client waits for store-based limits or server cooldowns                                        |
-| `rateLimit:throw`    | The client throws because a store limit or server cooldown blocks the request                      |
+| `rateLimit:wait`     | The client waits for a local limit, response pacing or a server cooldown                           |
+| `rateLimit:throw`    | The client throws because a local limit, response pacing or a server cooldown blocks the request   |
 | `serverCooldown:set` | Response headers set server cooldown state                                                         |
 | `retry:scheduled`    | A retryable error schedules another attempt                                                        |
 | `retry:exhausted`    | A retry sequence reaches its final failed attempt                                                  |
@@ -175,33 +177,42 @@ Consistent across all built-in stores:
 
 ## Header-Based Rate Limiting
 
-The client respects these headers out of the box:
+Server cooldowns are automatic. `Retry-After` takes priority. Otherwise, a reset time triggers a cooldown on 429 or 503 responses or when remaining capacity reaches zero. A local `store` can enforce a sliding window or allocate capacity by priority. A `pacer` independently spaces attempts before exhaustion.
 
-- `Retry-After`
-- `RateLimit-Remaining` / `RateLimit-Reset`
-- `X-RateLimit-Remaining` / `X-RateLimit-Reset`
-- `Rate-Limit-Remaining` / `Rate-Limit-Reset`
-- Combined structured `RateLimit` (e.g. `"default";r=0;t=30`)
+### `RateLimitHeaderConfig`
 
-Cooldowns are enforced when:
+All fields are optional arrays of names. Custom aliases are searched first, then the built-in names. The [rate limiting guide](/http-client-toolkit/guides/rate-limiting/#header-names-and-reset-times) lists the defaults and examples.
 
-- The response is a throttling status (`429` or `503`), **or**
-- Remaining quota is explicitly exhausted (`remaining <= 0`)
+| Field        | Value                                                       |
+| ------------ | ----------------------------------------------------------- |
+| `limit`      | Total quota used to compute headroom                        |
+| `remaining`  | Requests left in the current window                         |
+| `reset`      | Reset value interpreted with `resetFormat`                  |
+| `retryAfter` | Delay in seconds or HTTP date                               |
+| `combined`   | Combined header with `r` remaining and `t` seconds to reset |
 
-### Custom Header Names
+### `InMemoryResponsePacer(options?)`
 
 ```typescript
+import { HttpClient, InMemoryResponsePacer } from '@http-client-toolkit/core';
+
 const client = new HttpClient({
-  name: 'my-api',
+  name: 'catalog',
   rateLimit: {
-    headers: {
-      retryAfter: ['RetryAfterSeconds'],
-      remaining: ['Remaining-Requests'],
-      reset: ['Window-Reset-Seconds'],
-    },
+    pacer: new InMemoryResponsePacer({ headroom: 0.1 }),
+    throw: false,
   },
 });
 ```
+
+`InMemoryResponsePacerOptions.headroom` defaults to 0. Pass a fraction from 0 inclusive to 1 exclusive. The pacer reserves `Math.ceil(limit * headroom)` slots when a total is available. It needs remaining capacity and a future reset to begin pacing. Share an instance to coordinate clients in the same process.
+
+### `ResponsePacer`
+
+Custom pacers implement two methods. Both may return a promise.
+
+- `acquire(key)` atomically reserves a slot and returns zero, or returns a positive delay in milliseconds before another check.
+- `complete(key, budget?)` releases the in-flight reservation after each attempt. A `ResponseBudget` supplies `remaining`, `resetAt` in Unix milliseconds and optional `limit`. Handle an absent budget for failed attempts and responses without usable headers.
 
 ## Cache Header Support
 

@@ -40,7 +40,8 @@ export type HttpClientCacheStatus =
 export type HttpClientCacheRevalidationPhase =
   'scheduled' | 'success' | 'error' | 'notModified';
 
-export type HttpClientRateLimitSource = 'store' | 'serverCooldown';
+export type HttpClientRateLimitSource =
+  'store' | 'serverCooldown' | 'responsePacer';
 
 export interface HttpClientRequestStartEvent extends HttpClientEventBase {
   type: 'request:start';

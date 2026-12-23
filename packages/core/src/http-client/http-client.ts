@@ -1,3 +1,4 @@
+import type { ResponsePacer, ResponseBudget } from './response-pacer.js';
 import {
   createCacheEntry,
   refreshCacheEntry,
@@ -142,21 +143,39 @@ export interface HttpClientCacheOptions {
   overrides?: CacheOverrideOptions;
 }
 
+/** Custom names are checked in order before built-in names, case-insensitively. */
+export interface RateLimitHeaderConfig {
+  /** Cooldown duration in seconds or HTTP date. Default: Retry-After. */
+  retryAfter?: Array<string>;
+  /** Total requests per window, used for headroom. Includes X-RateLimit-Limit. */
+  limit?: Array<string>;
+  /** Requests left in the window. Includes X-RateLimit-Remaining. */
+  remaining?: Array<string>;
+  /** Window reset time, interpreted using resetFormat. Includes X-RateLimit-Reset. */
+  reset?: Array<string>;
+  /** Combined remaining (r) and delay in seconds (t). Default: RateLimit. */
+  combined?: Array<string>;
+}
+
+/** Server cooldowns work automatically. Local limits and response pacing are independent. */
 export interface HttpClientRateLimitOptions {
-  /** Rate limit store instance for request throttling. */
+  /** Local sliding window or adaptive user/background priority allocation. */
   store?: RateLimitStore | AdaptiveRateLimitStore;
-  /** Whether to throw errors on rate limit violations. */
+  /** Throw when blocked (default true). Set false to wait for the next slot. */
   throw?: boolean;
-  /** Maximum time to wait for rate limit in milliseconds. */
+  /** Wait budget in milliseconds per limit check. Defaults to 60,000. */
   maxWaitTime?: number;
-  /** Configure rate-limit response header names for standards and custom APIs. */
-  headers?: {
-    retryAfter?: Array<string>;
-    limit?: Array<string>;
-    remaining?: Array<string>;
-    reset?: Array<string>;
-    combined?: Array<string>;
-  };
+  /**
+   * Space attempts using remaining capacity and reset headers. Off by default.
+   * @example new InMemoryResponsePacer({ headroom: 0.1 })
+   */
+  pacer?: ResponsePacer;
+  /** Individual reset units. Default auto treats values >= 1e9 as epoch seconds.
+   * Combined t values always represent a delay in seconds. */
+  resetFormat?:
+    'auto' | 'epoch-seconds' | 'epoch-milliseconds' | 'delay-seconds';
+  /** Optional aliases for cooldown and pacing headers. Built-in names remain fallbacks. */
+  headers?: RateLimitHeaderConfig;
   /**
    * Extract a rate-limit resource key from a URL.
    * Defaults to returning the origin (e.g. "https://api.github.com").
@@ -246,14 +265,6 @@ export interface HttpClientOptions {
   observability?: HttpClientObservabilityOptions;
 }
 
-interface RateLimitHeaderConfig {
-  retryAfter: Array<string>;
-  limit: Array<string>;
-  remaining: Array<string>;
-  reset: Array<string>;
-  combined: Array<string>;
-}
-
 interface ParsedResponseBody {
   data: unknown;
 }
@@ -313,7 +324,9 @@ export class HttpClient implements HttpClientContract {
     resourceExtractor?: (url: string) => string;
     rateLimitConfigs?: RateLimitConfigMap;
     defaultRateLimitConfig?: RateLimitConfig;
-    rateLimitHeaders: RateLimitHeaderConfig;
+    pacer?: ResponsePacer;
+    resetFormat?: HttpClientRateLimitOptions['resetFormat'];
+    rateLimitHeaders: Required<RateLimitHeaderConfig>;
     observability?: HttpClientOptions['observability'];
   };
 
@@ -342,6 +355,8 @@ export class HttpClient implements HttpClientContract {
       resourceExtractor: options.rateLimit?.resourceExtractor,
       rateLimitConfigs: options.rateLimit?.configs,
       defaultRateLimitConfig: options.rateLimit?.defaultConfig,
+      pacer: options.rateLimit?.pacer,
+      resetFormat: options.rateLimit?.resetFormat,
       rateLimitHeaders: this.normalizeRateLimitHeaders(
         options.rateLimit?.headers,
       ),
@@ -447,7 +462,7 @@ export class HttpClient implements HttpClientContract {
 
   private normalizeRateLimitHeaders(
     customHeaders?: HttpClientRateLimitOptions['headers'],
-  ): RateLimitHeaderConfig {
+  ): Required<RateLimitHeaderConfig> {
     return {
       retryAfter: this.normalizeHeaderNames(
         customHeaders?.retryAfter,
@@ -690,6 +705,14 @@ export class HttpClient implements HttpClientContract {
       return 0;
     }
 
+    switch (this.options.resetFormat) {
+      case 'epoch-milliseconds':
+        return Math.max(0, parsed - Date.now());
+      case 'epoch-seconds':
+        return Math.max(0, parsed * 1000 - Date.now());
+      case 'delay-seconds':
+        return parsed * 1000;
+    }
     const nowSeconds = Math.floor(Date.now() / 1000);
 
     if (parsed >= 1_000_000_000) {
@@ -714,21 +737,11 @@ export class HttpClient implements HttpClientContract {
       remaining: remainingMatch
         ? this.parseIntegerHeader(remainingMatch[1])
         : undefined,
-      resetMs: resetMatch ? this.parseResetMs(resetMatch[1]) : undefined,
+      resetMs: resetMatch ? Number(resetMatch[1]) * 1000 : undefined,
     };
   }
 
-  private async applyServerRateLimitHints(
-    url: string,
-    headers: Headers | Record<string, unknown> | undefined,
-    statusCode?: number,
-    eventContext?: RequestEventContext,
-    attempt?: number,
-  ): Promise<void> {
-    if (!headers) {
-      return;
-    }
-
+  private readRateLimitHints(headers: Headers | Record<string, unknown>) {
     const config = this.options.rateLimitHeaders;
     const retryAfterRaw = this.getHeaderValue(headers, config.retryAfter);
     const resetRaw = this.getHeaderValue(headers, config.reset);
@@ -742,6 +755,57 @@ export class HttpClient implements HttpClientContract {
 
     const effectiveRemaining = remaining ?? combined.remaining;
     const effectiveResetMs = resetMs ?? combined.resetMs;
+    return { effectiveRemaining, effectiveResetMs, retryAfterMs };
+  }
+
+  private async pacedFetch(
+    url: string,
+    context: RequestEventContext,
+    signal: AbortSignal | undefined,
+    retry: boolean,
+    send: () => Promise<Response>,
+  ): Promise<Response> {
+    const pacer = this.options.pacer;
+    if (!pacer) return send();
+    await this.enforceServerCooldown(url, signal, retry, context, pacer);
+    let budget: ResponseBudget | undefined;
+    try {
+      signal?.throwIfAborted();
+      const response = await send();
+      const { effectiveRemaining: remaining, effectiveResetMs: resetMs } =
+        this.readRateLimitHints(response.headers);
+      if (
+        remaining !== undefined &&
+        resetMs !== undefined &&
+        Number.isSafeInteger(resetMs)
+      ) {
+        const limit = this.parseIntegerHeader(
+          this.getHeaderValue(
+            response.headers,
+            this.options.rateLimitHeaders.limit,
+          ),
+        );
+        budget = { remaining, resetAt: Date.now() + resetMs, limit };
+      }
+      return response;
+    } finally {
+      await pacer.complete(context.resourceKey, budget);
+    }
+  }
+
+  private async applyServerRateLimitHints(
+    url: string,
+    headers: Headers | Record<string, unknown> | undefined,
+    statusCode?: number,
+    eventContext?: RequestEventContext,
+    attempt?: number,
+  ): Promise<void> {
+    if (!headers) {
+      return;
+    }
+
+    const { effectiveRemaining, effectiveResetMs, retryAfterMs } =
+      this.readRateLimitHints(headers);
     const hasRateLimitErrorStatus = statusCode === 429 || statusCode === 503;
 
     let waitMs: number | undefined;
@@ -801,8 +865,9 @@ export class HttpClient implements HttpClientContract {
     signal?: AbortSignal,
     forceWait = false,
     eventContext?: RequestEventContext,
+    pacer?: ResponsePacer,
   ): Promise<void> {
-    const scope = this.resolveRateLimitKey(url);
+    const scope = eventContext?.resourceKey ?? this.resolveRateLimitKey(url);
     const startedAt = Date.now();
 
     // Re-check cooldown after each sleep so we never proceed while a server
@@ -810,14 +875,17 @@ export class HttpClient implements HttpClientContract {
     // duration is longer than maxWaitTime.
     while (true) {
       const cooldownUntil = await this.readCooldown(scope);
-      if (!cooldownUntil) {
-        return;
-      }
-
-      const waitMs = cooldownUntil - Date.now();
+      let waitMs = (cooldownUntil ?? 0) - Date.now();
+      let source: 'serverCooldown' | 'responsePacer' = 'serverCooldown';
       if (waitMs <= 0) {
-        await this.removeCooldown(scope);
-        return;
+        if (cooldownUntil) await this.removeCooldown(scope);
+        if (!pacer) return;
+        signal?.throwIfAborted();
+        waitMs = await pacer.acquire(scope);
+        if (waitMs === 0) return;
+        if (!Number.isFinite(waitMs) || waitMs < 0)
+          throw new RangeError('Invalid response pacer delay');
+        source = 'responsePacer';
       }
 
       if (this.options.throwOnRateLimit && !forceWait) {
@@ -829,7 +897,7 @@ export class HttpClient implements HttpClientContract {
             ...this.eventBase(eventContext),
             type: 'rateLimit:throw',
             resourceKey: scope,
-            source: 'serverCooldown',
+            source,
             waitMs,
             error,
           });
@@ -849,7 +917,7 @@ export class HttpClient implements HttpClientContract {
             ...this.eventBase(eventContext),
             type: 'rateLimit:throw',
             resourceKey: scope,
-            source: 'serverCooldown',
+            source,
             waitMs,
             error,
           });
@@ -863,7 +931,7 @@ export class HttpClient implements HttpClientContract {
           ...this.eventBase(eventContext),
           type: 'rateLimit:wait',
           resourceKey: scope,
-          source: 'serverCooldown',
+          source,
           waitMs: waitDurationMs,
         });
       }
@@ -1045,7 +1113,13 @@ export class HttpClient implements HttpClientContract {
       }
 
       const revalFetchFn = this.options.fetchFn ?? globalThis.fetch;
-      let response = await revalFetchFn(url, revalInit);
+      let response = await this.pacedFetch(
+        url,
+        eventContext,
+        undefined,
+        false,
+        () => revalFetchFn(url, revalInit),
+      );
 
       if (this.options.responseInterceptor) {
         response = await this.options.responseInterceptor(response, url);
@@ -1449,9 +1523,18 @@ export class HttpClient implements HttpClientContract {
         }
 
         const fetchFn = this.options.fetchFn ?? globalThis.fetch;
-        readingNetwork = true;
-        let response = await fetchFn(url, fetchInit);
-        readingNetwork = false;
+        let response = await this.pacedFetch(
+          url,
+          eventContext,
+          signal,
+          attempt > 1,
+          async () => {
+            readingNetwork = true;
+            const result = await fetchFn(url, fetchInit);
+            readingNetwork = false;
+            return result;
+          },
+        );
 
         if (this.options.responseInterceptor) {
           response = await this.options.responseInterceptor(response, url);
