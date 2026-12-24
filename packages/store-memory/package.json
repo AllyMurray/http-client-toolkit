@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "rimraf": "6.1.5",
+    "rimraf": "6.1.6",
     "typescript": "7.0.2",
     "@repo/tsdown-config": "workspace:*",
     "tsdown": "0.23.11"
