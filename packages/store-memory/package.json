@@ -25,7 +25,7 @@
     "rimraf": "6.1.6",
     "typescript": "7.0.2",
     "@repo/tsdown-config": "workspace:*",
-    "tsdown": "0.23.11"
+    "tsdown": "0.23.12"
   },
   "dependencies": {
     "@http-client-toolkit/core": "workspace:*",
