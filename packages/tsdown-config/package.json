@@ -11,7 +11,7 @@
     "clean": "rimraf dist"
   },
   "dependencies": {
-    "tsdown": "0.23.12"
+    "tsdown": "0.23.13"
   },
   "devDependencies": {
     "typescript": "7.1.2",
